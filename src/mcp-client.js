@@ -1191,7 +1191,7 @@
         return self.request('initialize', {
           protocolVersion: ver,
           capabilities: {},
-          clientInfo: { name: 'MCP Inspector', version: '1.2.0' }
+          clientInfo: { name: 'MCP Inspector', version: '1.3.3' }
         }).then(function (res) {
           initResult = res;
           usedVersion = ver;

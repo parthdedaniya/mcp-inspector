@@ -1016,46 +1016,236 @@
   /* Form generator — JSON Schema -> form, and back                      */
   /* ------------------------------------------------------------------ */
 
-  // A schema with no fixed properties but additionalProperties: one JSON
-  // textarea holding the whole arguments object. Same form API as
-  // buildForm so callers need no special case.
-  function buildFreeform(container, resolved) {
+  // Suggested parameter names for a free-form schema, mined from the tool
+  // description's quoted identifiers ('type', "visibility", `affiliation`).
+  // Suggestions only — the schema defines no keys, so these are hints the
+  // user can tap, never fields the server declared. Capped at 8, deduped.
+  function extractSuggestedParams(description) {
+    var out = [];
+    if (!description) return out;
+    var re = /['"`]([A-Za-z][A-Za-z0-9_-]{0,29})['"`]/g;
+    var m;
+    while ((m = re.exec(description)) !== null && out.length < 8) {
+      if (out.indexOf(m[1]) === -1) out.push(m[1]);
+    }
+    return out;
+  }
+
+  // A schema with no fixed properties but additionalProperties: a key-value
+  // row editor (one row per parameter) with the raw JSON textarea behind a
+  // toggle, for pasting. Values are JSON-parsed when they parse, else sent
+  // as strings. An empty editor sends {} — the tool needs no arguments.
+  // Same form API as buildForm so callers need no special case.
+  function buildFreeform(container, resolved, description) {
     var wrap = el('div', 'field');
     var label = el('label');
-    label.innerHTML = 'arguments <span class="field-desc">Free-form JSON object — any keys allowed.</span>';
+    label.innerHTML = 'arguments <span class="field-desc">Free-form — add the parameters this tool accepts.</span>';
     wrap.appendChild(label);
-    var input = document.createElement('textarea');
-    input.rows = 4;
-    input.placeholder = '{"key": "value"}';
-    input.dataset.jsonType = 'object';
-    wrap.appendChild(input);
+
+    // Suggested keys mined from the tool description (suggestions, not schema).
+    var suggestions = extractSuggestedParams(description);
+    var chipsRow = null;
+    if (suggestions.length) {
+      var sugLabel = el('div', 'suggest-label', 'Suggested from description:');
+      wrap.appendChild(sugLabel);
+      chipsRow = el('div', 'chips suggest-chips');
+      chipsRow.style.display = 'flex';
+      suggestions.forEach(function (s) {
+        var chip = el('button', 'chip', escapeHtml(s));
+        chip.type = 'button';
+        chip.addEventListener('click', function () { addRowWithKey(s); });
+        chipsRow.appendChild(chip);
+      });
+      wrap.appendChild(chipsRow);
+    }
+
+    var rowsEl = el('div', 'kv-rows');
+    wrap.appendChild(rowsEl);
+
+    var rawInput = document.createElement('textarea');
+    rawInput.rows = 4;
+    rawInput.placeholder = '{"key": "value"}';
+    rawInput.style.display = 'none';
+    rawInput.dataset.jsonType = 'object';
+    wrap.appendChild(rawInput);
+
+    var hint = el('div', 'muted kv-hint', 'Leave empty to call with no arguments.');
+    wrap.appendChild(hint);
+
+    var btnRow = el('div', 'kv-actions');
+    var addBtn = el('button', 'mini-btn', 'Add parameter');
+    addBtn.type = 'button';
+    var toggleBtn = el('button', 'mini-btn', 'Paste as JSON');
+    toggleBtn.type = 'button';
+    btnRow.appendChild(addBtn);
+    btnRow.appendChild(toggleBtn);
+    wrap.appendChild(btnRow);
+
     var errorEl = el('div', 'field-error');
     errorEl.style.display = 'none';
     wrap.appendChild(errorEl);
     container.appendChild(wrap);
-    function collect() {
-      var raw = input.value.trim();
-      if (raw === '') return { values: {}, errors: [] };
-      try {
-        var v = JSON.parse(raw);
-        if (!v || typeof v !== 'object' || Array.isArray(v)) {
-          return { values: {}, errors: [{ name: 'arguments', msg: 'Must be a JSON object.' }] };
+
+    var mode = 'rows'; // 'rows' | 'json'
+
+    function rowEls() {
+      return Array.prototype.slice.call(rowsEl.querySelectorAll('.kv-row'));
+    }
+    function addRow(key, value) {
+      var row = el('div', 'kv-row');
+      var keyInput = document.createElement('input');
+      keyInput.type = 'text';
+      keyInput.placeholder = 'key';
+      keyInput.className = 'kv-key';
+      keyInput.value = key || '';
+      keyInput.setAttribute('aria-label', 'parameter name');
+      var valInput = document.createElement('input');
+      valInput.type = 'text';
+      valInput.placeholder = 'value';
+      valInput.className = 'kv-value';
+      valInput.value = value === undefined ? '' : value;
+      valInput.setAttribute('aria-label', 'parameter value');
+      var rm = el('button', 'mini-btn danger kv-remove', '\u00d7');
+      rm.type = 'button';
+      rm.setAttribute('aria-label', 'remove parameter');
+      rm.addEventListener('click', function () { row.parentNode.removeChild(row); });
+      row.appendChild(keyInput);
+      row.appendChild(valInput);
+      row.appendChild(rm);
+      rowsEl.appendChild(row);
+      return { row: row, key: keyInput, value: valInput };
+    }
+    function addRowWithKey(key) {
+      var existing = null;
+      rowEls().forEach(function (r) {
+        var k = r.querySelector('.kv-key');
+        if (k && k.value === key) existing = r;
+      });
+      var target;
+      if (existing) target = existing.querySelector('.kv-value');
+      else target = addRow(key, '').value;
+      if (target && target.focus) target.focus();
+    }
+    addBtn.addEventListener('click', function () {
+      var added = addRow('', '');
+      if (added.key.focus) added.key.focus();
+    });
+
+    function parseValue(raw) {
+      var v = raw.trim();
+      if (v === '') return '';
+      try { return JSON.parse(v); } catch (e) { return v; }
+    }
+    function collectRows() {
+      var out = {};
+      var errors = [];
+      var seen = {};
+      rowEls().forEach(function (r) {
+        var kEl = r.querySelector('.kv-key');
+        var vEl = r.querySelector('.kv-value');
+        var k = kEl ? kEl.value.trim() : '';
+        var v = vEl ? vEl.value : '';
+        if (k === '' && v.trim() === '') return; // blank row: ignore
+        if (k === '') {
+          errors.push({ name: 'arguments', msg: 'Enter a key for every parameter.', key: '' });
+          return;
         }
-        return { values: v, errors: [] };
-      } catch (e) {
-        return { values: {}, errors: [{ name: 'arguments', msg: 'Invalid JSON.' }] };
+        if (seen[k]) {
+          errors.push({ name: 'arguments', msg: 'Duplicate key: "' + k + '".', key: k });
+          return;
+        }
+        seen[k] = true;
+        out[k] = parseValue(v);
+      });
+      return { values: out, errors: errors };
+    }
+    function collect() {
+      if (mode === 'json') {
+        var raw = rawInput.value.trim();
+        if (raw === '') return { values: {}, errors: [] };
+        try {
+          var v = JSON.parse(raw);
+          if (!v || typeof v !== 'object' || Array.isArray(v)) {
+            return { values: {}, errors: [{ name: 'arguments', msg: 'Must be a JSON object.' }] };
+          }
+          return { values: v, errors: [] };
+        } catch (e) {
+          return { values: {}, errors: [{ name: 'arguments', msg: 'Invalid JSON.' }] };
+        }
       }
+      return collectRows();
     }
     function paint(errors) {
       errorEl.style.display = 'none';
       errorEl.textContent = '';
-      input.classList.remove('invalid');
+      rowEls().forEach(function (r) {
+        var kEl = r.querySelector('.kv-key');
+        if (kEl) kEl.classList.remove('invalid');
+      });
+      rawInput.classList.remove('invalid');
       if (errors.length) {
         errorEl.textContent = errors[0].msg;
         errorEl.style.display = 'block';
-        input.classList.add('invalid');
+        if (mode === 'json') {
+          rawInput.classList.add('invalid');
+        } else if (errors[0].key !== undefined) {
+          rowEls().forEach(function (r) {
+            var kEl = r.querySelector('.kv-key');
+            if (!kEl) return;
+            if (errors[0].key === '' ? kEl.value.trim() === '' : kEl.value.trim() === errors[0].key) {
+              kEl.classList.add('invalid');
+            }
+          });
+        }
       }
     }
+    function setRows(obj) {
+      rowsEl.innerHTML = '';
+      if (obj && typeof obj === 'object') {
+        Object.keys(obj).forEach(function (k) {
+          var v = obj[k];
+          addRow(k, typeof v === 'string' ? v : JSON.stringify(v));
+        });
+      }
+    }
+    function showMode(next) {
+      if (next === 'json') {
+        var r = collectRows();
+        rawInput.value = JSON.stringify(r.values, null, 2);
+        mode = 'json';
+        rowsEl.style.display = 'none';
+        if (chipsRow) chipsRow.style.display = 'none';
+        addBtn.style.display = 'none';
+        rawInput.style.display = 'block';
+        toggleBtn.textContent = 'Back to rows';
+        paint([]);
+      } else {
+        var raw = rawInput.value.trim();
+        if (raw !== '') {
+          try {
+            var v = JSON.parse(raw);
+            if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('not object');
+            setRows(v);
+          } catch (e) {
+            paint([{ name: 'arguments', msg: 'Invalid JSON — fix it before switching to rows.' }]);
+            return;
+          }
+        } else {
+          setRows({});
+        }
+        mode = 'rows';
+        rowsEl.style.display = '';
+        if (chipsRow) chipsRow.style.display = 'flex';
+        addBtn.style.display = '';
+        rawInput.style.display = 'none';
+        toggleBtn.textContent = 'Paste as JSON';
+        paint([]);
+      }
+    }
+    toggleBtn.addEventListener('click', function () {
+      showMode(mode === 'rows' ? 'json' : 'rows');
+    });
+
     return {
       getValues: function () {
         var r = collect();
@@ -1063,7 +1253,11 @@
         return r.values;
       },
       setValues: function (obj) {
-        input.value = obj && typeof obj === 'object' ? JSON.stringify(obj, null, 2) : '';
+        if (mode === 'json') {
+          rawInput.value = obj && typeof obj === 'object' ? JSON.stringify(obj, null, 2) : '';
+        } else {
+          setRows(obj);
+        }
         paint([]);
       },
       validate: function () { var r = collect(); paint(r.errors); return r.errors; },
@@ -1083,7 +1277,7 @@
   // Prefill order per property: examples[0], then default.
   // `schema` may be undefined (server sent no inputSchema at all): the
   // form says so and Raw JSON is the way to pass arguments.
-  function buildForm(schema, container, root) {
+  function buildForm(schema, container, root, description) {
     container.innerHTML = '';
     var EMPTY = {
       getValues: function () { return {}; },
@@ -1104,7 +1298,7 @@
 
     // Free-form object: no fixed properties, but any keys allowed.
     if (!names.length && resolved && resolved.additionalProperties) {
-      return buildFreeform(container, resolved);
+      return buildFreeform(container, resolved, description);
     }
     if (!names.length) {
       container.innerHTML = '<p class="muted">This takes no arguments.</p>';
@@ -1558,6 +1752,59 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Detail placement — inline accordion on narrow screens               */
+  /* ------------------------------------------------------------------ */
+
+  // Narrow = the single-column layout (the workbench grid only exists at
+  // min-width 900px). There the detail panel sits after the whole list, so
+  // tapping a row used to jump to the bottom of the page. Instead, move
+  // the panel to directly after the tapped row. Wide screens keep the
+  // side-by-side panel, and programmatic opens (history, saved calls)
+  // keep the old scroll-to-panel behaviour.
+  function isNarrowLayout() {
+    return typeof window.matchMedia === 'function' &&
+      !window.matchMedia('(min-width: 900px)').matches;
+  }
+  function rememberDetailHome(detail) {
+    if (detail._homeParent === undefined) {
+      detail._homeParent = detail.parentNode;
+      detail._homeNext = detail.nextSibling;
+    }
+  }
+  function restoreDetailHome(detail) {
+    if (detail && detail._homeParent) {
+      detail._homeParent.insertBefore(detail, detail._homeNext);
+    }
+  }
+  // Move `detail` to directly after `row`. Returns true when placed inline.
+  function placeDetailInline(detail, row) {
+    if (!row || !isNarrowLayout()) {
+      restoreDetailHome(detail);
+      return false;
+    }
+    rememberDetailHome(detail);
+    if (row.parentNode) row.parentNode.insertBefore(detail, row.nextSibling);
+    return true;
+  }
+  // Scroll the ROW into view only when it is outside the viewport — never
+  // scroll to the detail panel or the page bottom.
+  function scrollRowIntoViewIfNeeded(row) {
+    if (!row || !row.getBoundingClientRect) return;
+    var r = row.getBoundingClientRect();
+    if (r.top < 0 || r.bottom > (window.innerHeight || 0)) {
+      row.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
+  // If the detail is already open directly after this row, collapse it.
+  function collapseIfOpenAfter(detail, row) {
+    if (row && detail.style.display !== 'none' && detail.previousElementSibling === row) {
+      detail.style.display = 'none';
+      return true;
+    }
+    return false;
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Tools tab                                                           */
   /* ------------------------------------------------------------------ */
 
@@ -1569,6 +1816,7 @@
       return !q || t.name.toLowerCase().indexOf(q) !== -1 ||
         (t.description || '').toLowerCase().indexOf(q) !== -1;
     });
+    restoreDetailHome($('#tool-detail'));
     list.innerHTML = '';
     $('#tool-detail').style.display = 'none';
     state.selectedTool = null;
@@ -1585,15 +1833,21 @@
       row.type = 'button';
       row.innerHTML = '<span class="item-name">' + escapeHtml(t.name) + '</span>' +
         '<span class="item-desc">' + escapeHtml(t.description || '') + '</span>';
-      row.addEventListener('click', function () { selectTool(t); });
+      row.addEventListener('click', function () { selectTool(t, row); });
       list.appendChild(row);
     });
   }
 
-  function selectTool(tool) {
+  function selectTool(tool, row) {
+    var detail = $('#tool-detail');
+    if (row && collapseIfOpenAfter(detail, row)) {
+      $$('#tools-list .item-row').forEach(function (r) { r.classList.remove('active'); });
+      state.selectedTool = null;
+      return;
+    }
     state.selectedTool = tool;
     $$('#tools-list .item-row').forEach(function (r) { r.classList.remove('active'); });
-    var detail = $('#tool-detail');
+    if (row) row.classList.add('active');
     detail.style.display = 'block';
     $('#tool-detail-name').textContent = tool.name;
     $('#tool-detail-desc').textContent = tool.description || 'No description.';
@@ -1607,7 +1861,7 @@
     $('#tool-form-wrap').style.display = 'block';
     $('#tool-json-wrap').style.display = 'none';
     $('#btn-toggle-json').textContent = 'Raw JSON';
-    state.toolForm = buildForm(schema, $('#tool-form'));
+    state.toolForm = buildForm(schema, $('#tool-form'), undefined, tool.description);
     $('#tool-json').value = '{}';
     // Last-args memory: restore what was last used for this tool here.
     var la = loadLastArgs(tool.name);
@@ -1616,7 +1870,11 @@
       $('#tool-json').value = JSON.stringify(la, null, 2);
     }
     $('#tool-result').style.display = 'none';
-    detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (row && placeDetailInline(detail, row)) {
+      scrollRowIntoViewIfNeeded(row);
+    } else {
+      detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   }
 
   function currentToolArgs() {
@@ -1866,6 +2124,7 @@
       return !q || r.uri.toLowerCase().indexOf(q) !== -1 ||
         (r.name || '').toLowerCase().indexOf(q) !== -1;
     });
+    restoreDetailHome($('#resource-detail'));
     list.innerHTML = '';
     $('#resource-detail').style.display = 'none';
     if (!resources.length) {
@@ -1881,18 +2140,28 @@
       row.type = 'button';
       row.innerHTML = '<span class="item-name">' + escapeHtml(r.name || r.uri) + '</span>' +
         '<span class="item-desc">' + escapeHtml(r.uri) + (r.mimeType ? ' · ' + escapeHtml(r.mimeType) : '') + '</span>';
-      row.addEventListener('click', function () { readResource(r); });
+      row.addEventListener('click', function () { readResource(r, row); });
       list.appendChild(row);
     });
   }
 
-  function readResource(r) {
+  function readResource(r, row) {
     var detail = $('#resource-detail');
+    if (row && collapseIfOpenAfter(detail, row)) {
+      $$('#resources-list .item-row').forEach(function (x) { x.classList.remove('active'); });
+      return;
+    }
+    $$('#resources-list .item-row').forEach(function (x) { x.classList.remove('active'); });
+    if (row) row.classList.add('active');
     detail.style.display = 'block';
     $('#resource-detail-name').textContent = r.uri;
     var body = $('#resource-detail-body');
     body.innerHTML = '<p class="muted">Reading…</p>';
-    detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (row && placeDetailInline(detail, row)) {
+      scrollRowIntoViewIfNeeded(row);
+    } else {
+      detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
     state.client.readResource(r.uri).then(function (res) {
       body.innerHTML = '';
       var contents = (res && res.contents) || [];
@@ -1947,6 +2216,7 @@
       return !q || p.name.toLowerCase().indexOf(q) !== -1 ||
         (p.description || '').toLowerCase().indexOf(q) !== -1;
     });
+    restoreDetailHome($('#prompt-detail'));
     list.innerHTML = '';
     $('#prompt-detail').style.display = 'none';
     state.selectedPrompt = null;
@@ -1963,14 +2233,21 @@
       row.type = 'button';
       row.innerHTML = '<span class="item-name">' + escapeHtml(p.name) + '</span>' +
         '<span class="item-desc">' + escapeHtml(p.description || '') + '</span>';
-      row.addEventListener('click', function () { selectPrompt(p); });
+      row.addEventListener('click', function () { selectPrompt(p, row); });
       list.appendChild(row);
     });
   }
 
-  function selectPrompt(p) {
-    state.selectedPrompt = p;
+  function selectPrompt(p, row) {
     var detail = $('#prompt-detail');
+    if (row && collapseIfOpenAfter(detail, row)) {
+      $$('#prompts-list .item-row').forEach(function (r) { r.classList.remove('active'); });
+      state.selectedPrompt = null;
+      return;
+    }
+    state.selectedPrompt = p;
+    $$('#prompts-list .item-row').forEach(function (r) { r.classList.remove('active'); });
+    if (row) row.classList.add('active');
     detail.style.display = 'block';
     $('#prompt-detail-name').textContent = p.name;
     $('#prompt-detail-desc').textContent = p.description || 'No description.';
@@ -1982,7 +2259,11 @@
     });
     state.promptForm = buildForm(schema, $('#prompt-form'));
     $('#prompt-result').style.display = 'none';
-    detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (row && placeDetailInline(detail, row)) {
+      scrollRowIntoViewIfNeeded(row);
+    } else {
+      detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   }
 
   function getSelectedPrompt() {
@@ -2751,6 +3032,7 @@
       highlightJson: highlightJson,
       textBlock: textBlock,
       buildForm: buildForm,
+      extractSuggestedParams: extractSuggestedParams,
       deepResolveSchema: deepResolveSchema,
       resolveNode: resolveNode,
       buildCurl: buildCurl,

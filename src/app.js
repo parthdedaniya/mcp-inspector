@@ -14,6 +14,16 @@
   var RECENTS_KEY = 'mcp-inspector-recent';
   var MAX_RECENTS = 8;
 
+  var HISTORY_KEY = 'mcp-inspector-history';
+  var SAVED_KEY = 'mcp-inspector-saved-calls';
+  var LASTARGS_KEY = 'mcp-inspector-last-args';
+  var BOOKMARKS_KEY = 'mcp-inspector-bookmarks';
+  var LASTSERVER_KEY = 'mcp-inspector-last-server';
+  var CACHE_KEY = 'mcp-inspector-lists-cache';
+  var LOG_KEY = 'mcp-inspector-log-persist';
+  var MAX_HISTORY = 50;
+  var MAX_LOG_PERSIST = 100;
+
   /* DEPLOYED PROXY — set this to the Render proxy URL when it exists.
      (One line: change only the value between the quotes.) */
   var DEFAULT_PROXY_URL = 'https://mcp-inspector-proxy.onrender.com';
@@ -28,10 +38,16 @@
     logEntries: [],
     selectedTool: null,
     selectedPrompt: null,
-    toolForm: null,      // { getValues, setValues }
+    toolForm: null,      // { getValues, setValues, validate }
     toolRawMode: false,
     promptForm: null,
-    lastToolResult: null
+    lastToolResult: null,
+    lastCall: null,      // { tool, args, durationMs, serverUrl, proxyUrl, effectiveUrl, kind }
+    serverUrl: '',
+    serverKind: '',
+    effectiveUrl: '',
+    cachedLists: null,   // { ts, tools, resources, prompts } shown while offline
+    searchState: { query: '', matches: [], index: -1 }
   };
 
   /* ------------------------------------------------------------------ */
@@ -76,12 +92,73 @@
     document.body.removeChild(ta);
   }
 
-  function toast(msg) {
+  function toast(msg, action) {
     var t = $('#toast');
     t.textContent = msg;
     t.classList.add('show');
+    t.classList.toggle('has-action', !!(action && action.label && action.fn));
+    // Remove any previous action button.
+    var oldBtn = t.querySelector('button');
+    if (oldBtn) oldBtn.remove();
     clearTimeout(t._timer);
-    t._timer = setTimeout(function () { t.classList.remove('show'); }, 2600);
+    if (action && action.label && action.fn) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = action.label;
+      btn.addEventListener('click', function () {
+        t.classList.remove('show');
+        t.classList.remove('has-action');
+        action.fn();
+      });
+      t.appendChild(btn);
+      // Action toasts stay until tapped or dismissed by the next toast.
+      t._timer = setTimeout(function () {
+        t.classList.remove('show');
+        t.classList.remove('has-action');
+      }, 8000);
+    } else {
+      t._timer = setTimeout(function () { t.classList.remove('show'); }, 2600);
+    }
+  }
+
+  // JSON helpers for localStorage (all keys namespaced mcp-inspector-*).
+  function loadJson(key, fallback) {
+    try {
+      var v = JSON.parse(localStorage.getItem(key) || 'null');
+      return (v === null || v === undefined) ? fallback : v;
+    } catch (e) { return fallback; }
+  }
+  function saveJson(key, val) {
+    try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) { /* ignore */ }
+  }
+
+  // Deep-clone with any credential-looking value redacted, so persisted
+  // logs/history can never leak a token the user pasted as an argument.
+  function scrubForStorage(value) {
+    if (value === null || value === undefined) return value;
+    if (Array.isArray(value)) return value.map(scrubForStorage);
+    if (typeof value === 'object') {
+      var out = {};
+      Object.keys(value).forEach(function (k) {
+        if (/authorization|access[_-]?token|refresh[_-]?token|api[_-]?key|password|secret/i.test(k)) {
+          out[k] = '[redacted]';
+        } else {
+          out[k] = scrubForStorage(value[k]);
+        }
+      });
+      return out;
+    }
+    return value;
+  }
+
+  function downloadFile(name, text, type) {
+    var blob = new Blob([text], { type: type || 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
 
   /* ------------------------------------------------------------------ */
@@ -206,6 +283,205 @@
     return pre;
   }
 
+  // Wrap a result block with a per-block Copy button (copies the raw text).
+  function blockWithCopy(blockEl, textToCopy) {
+    var wrap = el('div', 'block-wrap');
+    var btn = el('button', 'mini-btn block-copy', 'Copy');
+    btn.type = 'button';
+    btn.addEventListener('click', function () { copyText(textToCopy, btn); });
+    wrap.appendChild(btn);
+    wrap.appendChild(blockEl);
+    return wrap;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* JSON tree (collapsible full response)                               */
+  /* ------------------------------------------------------------------ */
+
+  var JSON_TREE_NODE_LIMIT = 500;
+
+  // One JSON-path segment: .key for plain identifiers, ["key"] otherwise.
+  function pathSeg(key, isArr) {
+    if (isArr) return '[' + key + ']';
+    return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(String(key))
+      ? '.' + key
+      : '[' + JSON.stringify(String(key)) + ']';
+  }
+
+  // Render a value as nested collapsible rows into `container`.
+  // Branch nodes are <details> (open for the first two levels); leaves
+  // are rows whose value copies itself on tap, with a Copy-path button.
+  // Returns { truncated } — true when the node budget cut the tree short.
+  function renderJsonTree(value, container) {
+    var count = { n: 0 };
+    var truncated = false;
+
+    function leafRow(key, val, path) {
+      var row = el('div', 'jt-leaf');
+      if (key !== null && key !== undefined) {
+        var keySpan = el('span', 'tok-key', escapeHtml(JSON.stringify(key)) + ': ');
+        row.appendChild(keySpan);
+      }
+      var valSpan = el('span', 'jt-val', highlightJson(val).html);
+      valSpan.title = path;
+      valSpan.addEventListener('click', function () {
+        copyText(typeof val === 'string' ? val : JSON.stringify(val), null);
+        toast('Copied value');
+      });
+      row.appendChild(valSpan);
+      var pathBtn = el('button', 'mini-btn', 'Path');
+      pathBtn.type = 'button';
+      pathBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        copyText(path, pathBtn);
+      });
+      row.appendChild(pathBtn);
+      return row;
+    }
+
+    function branchNode(key, val, path, depth) {
+      var isArr = Array.isArray(val);
+      var size = isArr ? val.length : Object.keys(val).length;
+      var det = document.createElement('details');
+      det.className = 'jt-node';
+      if (depth < 2) det.open = true;
+      var sum = document.createElement('summary');
+      sum.textContent = (key === null ? '' : JSON.stringify(key) + ': ') + (isArr ? '[' + size + ']' : '{' + size + '}');
+      sum.title = path;
+      det.appendChild(sum);
+      var keys = isArr ? val.map(function (_, i) { return i; }) : Object.keys(val);
+      keys.forEach(function (k) {
+        if (count.n >= JSON_TREE_NODE_LIMIT) { truncated = true; return; }
+        count.n++;
+        var childPath = path + pathSeg(k, isArr);
+        det.appendChild(buildNode(k, val[k], childPath, depth + 1));
+      });
+      return det;
+    }
+
+    function buildNode(key, val, path, depth) {
+      if (val !== null && typeof val === 'object') {
+        if (Array.isArray(val) ? val.length === 0 : Object.keys(val).length === 0) {
+          return leafRow(key, val, path);
+        }
+        return branchNode(key, val, path, depth);
+      }
+      return leafRow(key, val, path);
+    }
+
+    if (value !== null && typeof value === 'object') {
+      var keys = Array.isArray(value) ? value.map(function (_, i) { return i; }) : Object.keys(value);
+      if (!keys.length) {
+        container.appendChild(el('div', 'jt-empty', Array.isArray(value) ? '[]' : '{}'));
+      }
+      keys.forEach(function (k) {
+        if (count.n >= JSON_TREE_NODE_LIMIT) { truncated = true; return; }
+        count.n++;
+        var childPath = '$' + pathSeg(k, Array.isArray(value));
+        container.appendChild(buildNode(k, value[k], childPath, 1));
+      });
+    } else {
+      container.appendChild(leafRow(null, value, '$'));
+    }
+    return { truncated: truncated };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* cURL reproduction of a tool call                                    */
+  /* ------------------------------------------------------------------ */
+
+  // Reproduce a tool call as a curl command against the effective URL
+  // (through the proxy when one was set). The Authorization header, when
+  // the call used one, is a <TOKEN> placeholder — the real token is
+  // never written into the command.
+  function buildCurl(call) {
+    if (!call) return '';
+    if (!call.effectiveUrl && !call.serverUrl) {
+      return '# Demo server runs in this page — there is no HTTP endpoint to reproduce with curl.';
+    }
+    var body = {
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: call.tool, arguments: call.args || {} }
+    };
+    function sq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+    var lines = ['curl -X POST ' + sq(call.effectiveUrl || call.serverUrl || '')];
+    lines.push("  -H 'Content-Type: application/json'");
+    lines.push("  -H 'Accept: application/json, text/event-stream'");
+    if (call.usedAuth) lines.push("  -H 'Authorization: Bearer <TOKEN>'");
+    lines.push('  --data ' + sq(JSON.stringify(body)));
+    return lines.join(' \\\n');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Search inside a rendered result                                     */
+  /* ------------------------------------------------------------------ */
+
+  function clearSearchMarks(container) {
+    var marks = container.querySelectorAll('mark.search-hit');
+    Array.prototype.forEach.call(marks, function (m) {
+      var parent = m.parentNode;
+      if (!parent) return;
+      parent.replaceChild(document.createTextNode(m.textContent), m);
+      parent.normalize();
+    });
+    state.searchState = { query: '', matches: [], index: -1 };
+  }
+
+  function jumpToSearchMatch(i) {
+    var s = state.searchState;
+    if (!s.matches.length) return;
+    s.matches.forEach(function (m) { m.classList.remove('current'); });
+    s.index = ((i % s.matches.length) + s.matches.length) % s.matches.length;
+    var m = s.matches[s.index];
+    m.classList.add('current');
+    if (m.scrollIntoView) m.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  // Mark every occurrence of query inside container (text nodes only),
+  // count them, and jump to the first. Skips inputs/buttons/summaries.
+  function applySearch(container, query, countEl) {
+    clearSearchMarks(container);
+    if (!query) { if (countEl) countEl.textContent = ''; return; }
+    var q = query.toLowerCase();
+    var matches = [];
+    function walk(node) {
+      if (node.nodeType === 3) {
+        var text = node.nodeValue;
+        var lower = text.toLowerCase();
+        var found = [];
+        var idx = 0;
+        while ((idx = lower.indexOf(q, idx)) !== -1) { found.push(idx); idx += q.length; }
+        if (!found.length) return;
+        var frag = document.createDocumentFragment();
+        var last = 0;
+        found.forEach(function (start) {
+          frag.appendChild(document.createTextNode(text.slice(last, start)));
+          var mark = document.createElement('mark');
+          mark.className = 'search-hit';
+          mark.textContent = text.slice(start, start + q.length);
+          frag.appendChild(mark);
+          matches.push(mark);
+          last = start + q.length;
+        });
+        frag.appendChild(document.createTextNode(text.slice(last)));
+        node.parentNode.replaceChild(frag, node);
+      } else if (node.nodeType === 1) {
+        var tag = node.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'INPUT' || tag === 'TEXTAREA' ||
+            tag === 'BUTTON' || tag === 'SUMMARY' || tag === 'DETAILS') return;
+        Array.prototype.slice.call(node.childNodes).forEach(walk);
+      }
+    }
+    walk(container);
+    state.searchState = { query: query, matches: matches, index: matches.length ? 0 : -1 };
+    if (countEl) {
+      countEl.textContent = matches.length
+        ? matches.length + ' match' + (matches.length === 1 ? '' : 'es')
+        : 'no matches';
+    }
+    jumpToSearchMatch(0);
+  }
+
   /* ------------------------------------------------------------------ */
   /* Proxy URL + access token (localStorage)                             */
   /* ------------------------------------------------------------------ */
@@ -250,10 +526,18 @@
   function renderAuthState(serverUrl) {
     var row = $('#auth-row');
     var text = $('#auth-state-text');
+    var refreshBtn = $('#btn-refresh-token');
     var o = oauth();
     var stored = o && serverUrl ? o.getStoredToken(serverUrl) : null;
+    if (refreshBtn) refreshBtn.style.display = (stored && stored.refresh_token) ? '' : 'none';
     if (stored) {
-      text.textContent = 'Signed in to ' + hostOf(serverUrl);
+      var extra = '';
+      if (stored.expires_at) {
+        var mins = Math.round((stored.expires_at - Date.now()) / 60000);
+        extra = mins > 0 ? ' · expires in ~' + (mins >= 60 ? Math.floor(mins / 60) + 'h ' + (mins % 60) + 'm' : mins + 'm')
+          : ' · token expired';
+      }
+      text.textContent = 'Signed in to ' + hostOf(serverUrl) + extra;
       row.style.display = 'flex';
     } else if (currentManualToken()) {
       text.textContent = 'Access token set';
@@ -261,6 +545,22 @@
     } else {
       row.style.display = 'none';
     }
+  }
+
+  function refreshTokenCurrent() {
+    var url = $('#url-input').value.trim();
+    var proxyUrl = currentProxyUrl();
+    var o = oauth();
+    if (!o || !url) return;
+    var stored = o.getStoredToken(url);
+    if (!stored || !stored.refresh_token) { toast('No refresh token saved for this server.'); return; }
+    toast('Refreshing token…');
+    o.refreshAccessToken(url, proxyUrl).then(function () {
+      renderAuthState(url);
+      toast('Token refreshed');
+    }).catch(function (e) {
+      toast('Refresh failed: ' + (e && e.message ? e.message : e));
+    });
   }
 
   function signOutCurrent() {
@@ -336,6 +636,115 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Cached tool/resource/prompt lists (per server)                      */
+  /* ------------------------------------------------------------------ */
+
+  // Lists the UI should show: live ones when connected, otherwise the
+  // cached ones from the last successful connect (rendered with a badge).
+  function currentLists() {
+    if (state.client && state.client.connected) {
+      return {
+        tools: state.client.tools || [],
+        resources: state.client.resources || [],
+        prompts: state.client.prompts || []
+      };
+    }
+    if (state.cachedLists) {
+      return {
+        tools: state.cachedLists.tools || [],
+        resources: state.cachedLists.resources || [],
+        prompts: state.cachedLists.prompts || []
+      };
+    }
+    return { tools: [], resources: [], prompts: [] };
+  }
+
+  function saveListsCache(serverUrl, lists) {
+    if (!serverUrl) return;
+    var all = loadJson(CACHE_KEY, {});
+    all[serverUrl] = {
+      ts: Date.now(),
+      tools: lists.tools || [],
+      resources: lists.resources || [],
+      prompts: lists.prompts || []
+    };
+    saveJson(CACHE_KEY, all);
+  }
+  function loadListsCache(serverUrl) {
+    if (!serverUrl) return null;
+    var all = loadJson(CACHE_KEY, {});
+    return all[serverUrl] || null;
+  }
+
+  // Show the cached lists (if any) for the last server while offline.
+  // Returns true when a cache was shown.
+  function showCachedListsIfAny() {
+    var last = loadJson(LASTSERVER_KEY, null);
+    var url = last && last.url && last.kind !== 'demo' ? last.url : '';
+    if (!url) return false;
+    var cache = loadListsCache(url);
+    if (!cache) return false;
+    state.cachedLists = cache;
+    var note = $('#cache-note');
+    if (note) {
+      note.style.display = 'block';
+      note.textContent = '';
+      note.appendChild(document.createTextNode(
+        'Showing cached lists from ' + new Date(cache.ts).toLocaleString() + ' — connect to refresh.'));
+      var btn = el('button', 'mini-btn', 'Connect');
+      btn.type = 'button';
+      btn.addEventListener('click', function () {
+        $('#url-input').value = url;
+        connectWith((last && last.transport) || 'auto', url);
+      });
+      note.appendChild(btn);
+    }
+    $('#tabs-section').style.display = 'block';
+    renderTools($('#search-tools').value);
+    renderResources($('#search-resources').value);
+    renderPrompts($('#search-prompts').value);
+    return true;
+  }
+
+  function hideCacheNote() {
+    var note = $('#cache-note');
+    if (note) { note.style.display = 'none'; note.innerHTML = ''; }
+  }
+
+  // Re-fetch tools/resources/prompts from the connected server.
+  function refreshLists() {
+    var c = state.client;
+    if (!c || !c.connected) { toast('Not connected — tap Connect first.'); return; }
+    toast('Refreshing lists…');
+    function listOrEmpty(method, key) {
+      return c.request(method, {}).then(function (res) {
+        return (res && res[key]) || [];
+      }).catch(function () { return []; });
+    }
+    Promise.all([
+      listOrEmpty('tools/list', 'tools'),
+      listOrEmpty('resources/list', 'resources'),
+      listOrEmpty('prompts/list', 'prompts')
+    ]).then(function (lists) {
+      c.tools = lists[0];
+      c.resources = lists[1];
+      c.prompts = lists[2];
+      renderTools($('#search-tools').value);
+      renderResources($('#search-resources').value);
+      renderPrompts($('#search-prompts').value);
+      renderServerInfo({
+        serverInfo: c.serverInfo,
+        protocolVersion: c.protocolVersion,
+        capabilities: c.capabilities,
+        sessionId: c.sessionId,
+        tools: c.tools, resources: c.resources, prompts: c.prompts
+      });
+      if (state.serverUrl) saveListsCache(state.serverUrl, { tools: c.tools, resources: c.resources, prompts: c.prompts });
+      toast('Lists refreshed');
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Recent servers (localStorage)                                       */
   /* ------------------------------------------------------------------ */
 
@@ -370,11 +779,41 @@
   /* Log                                                                 */
   /* ------------------------------------------------------------------ */
 
+  var logFilter = { text: '', dir: 'all' };
+
+  function persistLog() {
+    // Last 100 entries only, credential values scrubbed.
+    saveJson(LOG_KEY, scrubForStorage(state.logEntries.slice(-MAX_LOG_PERSIST)));
+  }
+  function restoreLog() {
+    var saved = loadJson(LOG_KEY, []);
+    if (Array.isArray(saved) && saved.length) {
+      state.logEntries = saved;
+      var count = $('#log-count');
+      if (count) count.textContent = state.logEntries.length;
+    }
+  }
+
   function onLog(entry) {
     state.logEntries.push(entry);
+    // Cap the in-memory transcript too (persistLog keeps the last 100).
+    if (state.logEntries.length > MAX_LOG_PERSIST) {
+      state.logEntries = state.logEntries.slice(-MAX_LOG_PERSIST);
+    }
+    persistLog();
     if (state.activeTab === 'log') renderLog();
     var count = $('#log-count');
     if (count) count.textContent = state.logEntries.length;
+  }
+
+  function logEntryMatches(entry) {
+    if (logFilter.dir !== 'all' && entry.dir !== logFilter.dir) return false;
+    var q = logFilter.text.trim().toLowerCase();
+    if (!q) return true;
+    if ((entry.method || '').toLowerCase().indexOf(q) !== -1) return true;
+    try {
+      return JSON.stringify(entry.payload).toLowerCase().indexOf(q) !== -1;
+    } catch (e) { return false; }
   }
 
   function renderLog() {
@@ -384,7 +823,12 @@
       list.innerHTML = '<p class="muted">No messages yet. Connect to a server and the full JSON-RPC transcript appears here.</p>';
       return;
     }
-    state.logEntries.forEach(function (entry, i) {
+    var shown = state.logEntries.filter(logEntryMatches);
+    if (!shown.length) {
+      list.innerHTML = '<p class="muted">No log entries match the filter.</p>';
+      return;
+    }
+    shown.forEach(function (entry, i) {
       var row = el('div', 'log-row');
       var head = el('div', 'log-head');
       var arrow = entry.dir === 'out' ? '→' : '←';
@@ -397,13 +841,14 @@
       copyBtn.addEventListener('click', function () { copyText(JSON.stringify(entry.payload, null, 2), copyBtn); });
       head.appendChild(copyBtn);
       row.appendChild(head);
+      // Tap the row (or the details) to expand the full pretty JSON.
       var det = document.createElement('details');
       det.className = 'log-details';
       var sum = document.createElement('summary');
       sum.textContent = entry.dir === 'out' ? 'Request JSON' : 'Response JSON';
       det.appendChild(sum);
       var pre = document.createElement('pre');
-      pre.textContent = JSON.stringify(entry.payload, null, 2);
+      pre.innerHTML = highlightJson(entry.payload).html;
       det.appendChild(pre);
       row.appendChild(det);
       list.appendChild(row);
@@ -415,10 +860,12 @@
   /* ------------------------------------------------------------------ */
 
   // Build a form for an object schema into `container`.
-  // Returns { getValues(): object, setValues(obj): void }.
+  // Returns { getValues(): object, setValues(obj): void,
+  //           validate(): [{name, msg}] (also paints inline hints) }.
+  // Prefill order per property: examples[0], then default.
   function buildForm(schema, container) {
     container.innerHTML = '';
-    var fields = []; // {name, type, input/inputs, enumValues}
+    var fields = []; // {name, type, input, required, errorEl, def}
     var props = (schema && schema.properties) || {};
     var required = (schema && schema.required) || [];
     var names = Object.keys(props);
@@ -427,8 +874,16 @@
       container.innerHTML = '<p class="muted">This takes no arguments.</p>';
       return {
         getValues: function () { return {}; },
-        setValues: function () {}
+        setValues: function () {},
+        validate: function () { return []; }
       };
+    }
+
+    // Value to prefill a field with: first example, else default.
+    function prefill(def) {
+      if (def.examples && def.examples.length) return def.examples[0];
+      if (def.default !== undefined) return def.default;
+      return undefined;
     }
 
     names.forEach(function (name) {
@@ -441,6 +896,7 @@
         (def.description ? ' <span class="field-desc">' + escapeHtml(def.description) + '</span>' : '');
       wrap.appendChild(label);
 
+      var initial = prefill(def);
       var input;
       if (def.enum && def.enum.length) {
         input = document.createElement('select');
@@ -449,39 +905,66 @@
           opt.value = v; opt.textContent = v;
           input.appendChild(opt);
         });
-        if (def.default !== undefined) input.value = String(def.default);
+        if (initial !== undefined && def.enum.indexOf(initial) !== -1) input.value = String(initial);
       } else if (type === 'boolean') {
         input = document.createElement('input');
         input.type = 'checkbox';
-        input.checked = def.default === true;
+        input.checked = initial === true;
         wrap.classList.add('field-check');
       } else if (type === 'integer' || type === 'number') {
         input = document.createElement('input');
         input.type = 'number';
         input.step = type === 'integer' ? '1' : 'any';
         input.placeholder = type;
-        if (def.default !== undefined) input.value = def.default;
+        if (initial !== undefined) input.value = initial;
       } else if (type === 'array' || type === 'object') {
         input = document.createElement('textarea');
         input.rows = 3;
         input.placeholder = type === 'array' ? 'JSON array, e.g. ["a", "b"]' : 'JSON object, e.g. {"key": "value"}';
-        if (def.default !== undefined) input.value = JSON.stringify(def.default);
+        if (initial !== undefined) input.value = JSON.stringify(initial);
         input.dataset.jsonType = type;
+      } else if (type === 'string' && (def.format === 'date' || def.format === 'date-time')) {
+        input = document.createElement('input');
+        input.type = def.format === 'date' ? 'date' : 'datetime-local';
+        if (initial !== undefined) input.value = String(initial);
       } else {
         input = document.createElement('input');
         input.type = 'text';
         input.placeholder = 'string';
-        if (def.default !== undefined) input.value = def.default;
+        if (initial !== undefined) input.value = initial;
       }
       input.dataset.fieldName = name;
       input.dataset.fieldType = type;
       input.dataset.fieldEnum = (def.enum && def.enum.length) ? '1' : '';
       wrap.appendChild(input);
+      var errorEl = el('div', 'field-error');
+      errorEl.style.display = 'none';
+      wrap.appendChild(errorEl);
       container.appendChild(wrap);
-      fields.push({ name: name, type: type, input: input, required: isReq });
+      fields.push({ name: name, type: type, input: input, required: isReq, errorEl: errorEl });
     });
 
-    function getValues() {
+    function clearHints() {
+      fields.forEach(function (f) {
+        f.errorEl.style.display = 'none';
+        f.errorEl.textContent = '';
+        f.input.classList.remove('invalid');
+      });
+    }
+    function paintErrors(errors) {
+      clearHints();
+      errors.forEach(function (err) {
+        var f = null;
+        fields.forEach(function (fld) { if (fld.name === err.name) f = fld; });
+        if (!f) return;
+        f.errorEl.textContent = err.msg;
+        f.errorEl.style.display = 'block';
+        f.input.classList.add('invalid');
+      });
+    }
+
+    // Collect values + per-field errors without throwing.
+    function collect() {
       var out = {};
       var errors = [];
       fields.forEach(function (f) {
@@ -490,30 +973,54 @@
           v = f.input.checked;
         } else if (f.type === 'integer') {
           var raw = f.input.value.trim();
-          if (raw === '') return;
+          if (raw === '') {
+            if (f.required) errors.push({ name: f.name, msg: 'Required — enter an integer.' });
+            return;
+          }
           v = parseInt(raw, 10);
-          if (isNaN(v)) errors.push(f.name + ' must be an integer');
+          if (isNaN(v)) errors.push({ name: f.name, msg: 'Must be an integer.' });
         } else if (f.type === 'number') {
           var rawN = f.input.value.trim();
-          if (rawN === '') return;
+          if (rawN === '') {
+            if (f.required) errors.push({ name: f.name, msg: 'Required — enter a number.' });
+            return;
+          }
           v = parseFloat(rawN);
-          if (isNaN(v)) errors.push(f.name + ' must be a number');
+          if (isNaN(v)) errors.push({ name: f.name, msg: 'Must be a number.' });
         } else if (f.type === 'array' || f.type === 'object') {
           var rawJ = f.input.value.trim();
-          if (rawJ === '') return;
-          try { v = JSON.parse(rawJ); } catch (e) { errors.push(f.name + ': invalid JSON'); }
+          if (rawJ === '') {
+            if (f.required) errors.push({ name: f.name, msg: 'Required — enter valid JSON.' });
+            return;
+          }
+          try { v = JSON.parse(rawJ); } catch (e) { errors.push({ name: f.name, msg: 'Invalid JSON.' }); }
         } else {
           v = f.input.value;
-          if (v === '' && !f.required) return;
+          if (v === '') {
+            if (f.required) errors.push({ name: f.name, msg: 'Required — this field is empty.' });
+            else return;
+          }
         }
         out[f.name] = v;
       });
-      if (errors.length) throw new Error(errors.join('; '));
-      return out;
+      return { values: out, errors: errors };
+    }
+
+    function getValues() {
+      var r = collect();
+      if (r.errors.length) throw new Error(r.errors.map(function (e) { return e.name + ': ' + e.msg; }).join('; '));
+      return r.values;
+    }
+
+    function validate() {
+      var r = collect();
+      paintErrors(r.errors);
+      return r.errors;
     }
 
     function setValues(obj) {
       obj = obj || {};
+      clearHints();
       fields.forEach(function (f) {
         var v = obj[f.name];
         if (v === undefined) return;
@@ -523,7 +1030,114 @@
       });
     }
 
-    return { getValues: getValues, setValues: setValues };
+    return { getValues: getValues, setValues: setValues, validate: validate };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Call history + last-args memory (localStorage)                     */
+  /* ------------------------------------------------------------------ */
+
+  function loadHistory() {
+    var h = loadJson(HISTORY_KEY, []);
+    return Array.isArray(h) ? h : [];
+  }
+  function renderHistoryCount() {
+    var c = $('#history-count');
+    if (c) c.textContent = loadHistory().length;
+  }
+  function addHistory(entry) {
+    var h = loadHistory();
+    entry.id = 'h' + Date.now() + Math.floor(Math.random() * 1000);
+    entry.ts = new Date().toISOString();
+    entry.serverUrl = state.serverUrl;
+    h.unshift(scrubForStorage(entry));
+    saveJson(HISTORY_KEY, h.slice(0, MAX_HISTORY));
+    renderHistoryCount();
+  }
+  function toolResultSummary(res) {
+    if (res && Array.isArray(res.content)) {
+      for (var i = 0; i < res.content.length; i++) {
+        var c = res.content[i];
+        var t = (c.type === 'text' && c.text) || (c.type === 'resource' && c.resource && c.resource.text);
+        if (t) return String(t).slice(0, 120);
+      }
+    }
+    if (res && res.structuredContent !== undefined) return 'structuredContent';
+    try { return JSON.stringify(res).slice(0, 120); } catch (e) { return ''; }
+  }
+
+  function lastArgsKey(toolName) { return (state.serverUrl || '') + '|' + toolName; }
+  function loadLastArgs(toolName) {
+    var all = loadJson(LASTARGS_KEY, {});
+    return all[lastArgsKey(toolName)] || null;
+  }
+  function saveLastArgs(toolName, args) {
+    var all = loadJson(LASTARGS_KEY, {});
+    all[lastArgsKey(toolName)] = scrubForStorage(args);
+    saveJson(LASTARGS_KEY, all);
+  }
+
+  function findTool(name) {
+    var tools = currentLists().tools;
+    for (var i = 0; i < tools.length; i++) {
+      if (tools[i].name === name) return tools[i];
+    }
+    return null;
+  }
+  // Load a saved/history entry's args into the tool form (and optionally run it).
+  function loadEntryIntoTool(entry, rerun) {
+    switchTab('tools');
+    if (!state.client || !state.client.connected) {
+      toast('Not connected — connect to this server first.');
+      return;
+    }
+    var tool = findTool(entry.tool);
+    if (!tool) { toast('Tool "' + entry.tool + '" is not on this server.'); return; }
+    selectTool(tool);
+    if (state.toolForm) state.toolForm.setValues(entry.args || {});
+    $('#tool-json').value = JSON.stringify(entry.args || {}, null, 2);
+    if (rerun) callSelectedTool();
+    else toast('Loaded args for ' + entry.tool);
+  }
+
+  function renderHistory() {
+    var list = $('#history-list');
+    var h = loadHistory();
+    renderHistoryCount();
+    list.innerHTML = '';
+    if (!h.length) {
+      list.innerHTML = '<p class="muted">No calls yet. Call a tool and it shows up here.</p>';
+      return;
+    }
+    h.forEach(function (entry) {
+      var row = el('div', 'item-row');
+      row.innerHTML = '<span class="item-name">' + escapeHtml(entry.tool || '?') + '</span>' +
+        '<span class="item-desc">' + escapeHtml(timeStr(entry.ts)) +
+        ' · ' + (entry.durationMs != null ? Math.round(entry.durationMs) + ' ms' : '—') +
+        ' · ' + (entry.ok ? 'ok' : 'error') +
+        (entry.summary ? ' · ' + escapeHtml(entry.summary) : '') + '</span>';
+      var actions = el('div', 'row');
+      actions.style.marginTop = '8px';
+      var loadBtn = el('button', 'mini-btn', 'Load args');
+      loadBtn.type = 'button';
+      loadBtn.addEventListener('click', function (ev) { ev.stopPropagation(); loadEntryIntoTool(entry, false); });
+      var rerunBtn = el('button', 'mini-btn', 'Re-run');
+      rerunBtn.type = 'button';
+      rerunBtn.addEventListener('click', function (ev) { ev.stopPropagation(); loadEntryIntoTool(entry, true); });
+      var delBtn = el('button', 'mini-btn danger', 'Delete');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        saveJson(HISTORY_KEY, loadHistory().filter(function (x) { return x.id !== entry.id; }));
+        renderHistory();
+      });
+      actions.appendChild(loadBtn);
+      actions.appendChild(rerunBtn);
+      actions.appendChild(delBtn);
+      row.appendChild(actions);
+      row.addEventListener('click', function () { loadEntryIntoTool(entry, false); });
+      list.appendChild(row);
+    });
   }
 
   /* ------------------------------------------------------------------ */
@@ -532,7 +1146,7 @@
 
   function renderTools(filter) {
     var list = $('#tools-list');
-    var tools = (state.client ? state.client.tools : []) || [];
+    var tools = currentLists().tools;
     var q = (filter || '').toLowerCase();
     var shown = tools.filter(function (t) {
       return !q || t.name.toLowerCase().indexOf(q) !== -1 ||
@@ -574,6 +1188,12 @@
     $('#btn-toggle-json').textContent = 'Raw JSON';
     state.toolForm = buildForm(schema, $('#tool-form'));
     $('#tool-json').value = '{}';
+    // Last-args memory: restore what was last used for this tool here.
+    var la = loadLastArgs(tool.name);
+    if (la) {
+      state.toolForm.setValues(la);
+      $('#tool-json').value = JSON.stringify(la, null, 2);
+    }
     $('#tool-result').style.display = 'none';
     detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
@@ -587,21 +1207,60 @@
     return state.toolForm.getValues();
   }
 
+  function nowMs() {
+    try { return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(); }
+    catch (e) { return Date.now(); }
+  }
+
   function callSelectedTool() {
     var tool = state.selectedTool;
-    if (!tool || !state.client) return;
+    if (!tool) return;
+    if (!state.client || !state.client.connected) {
+      toast('Not connected — tap Connect first.');
+      return;
+    }
     var args;
+    // Validate first so missing/invalid fields get inline hints;
+    // only then read the values (getValues can still throw as a net).
+    if (!state.toolRawMode && state.toolForm && state.toolForm.validate) {
+      var errs = state.toolForm.validate();
+      if (errs.length) { toast(errs[0].name + ': ' + errs[0].msg); return; }
+    }
     try { args = currentToolArgs(); } catch (e) { toast(e.message); return; }
+    saveLastArgs(tool.name, args);
     var btn = $('#btn-call-tool');
     btn.disabled = true;
     btn.textContent = 'Calling…';
     var resultBox = $('#tool-result');
     resultBox.style.display = 'block';
     resultBox.innerHTML = '<p class="muted">Calling ' + escapeHtml(tool.name) + '…</p>';
+    var t0 = nowMs();
+    var usedAuth = !!currentManualToken() ||
+      !!(oauth() && state.serverUrl && oauth().getAccessToken(state.serverUrl));
     state.client.callTool(tool.name, args).then(function (res) {
+      var durationMs = nowMs() - t0;
       state.lastToolResult = res;
+      state.lastCall = {
+        tool: tool.name, args: args, durationMs: durationMs,
+        serverUrl: state.serverUrl, proxyUrl: currentProxyUrl(),
+        effectiveUrl: state.effectiveUrl, usedAuth: usedAuth
+      };
+      addHistory({
+        tool: tool.name, args: args, durationMs: durationMs,
+        ok: !(res && res.isError), summary: toolResultSummary(res)
+      });
       renderToolResult(res);
     }).catch(function (e) {
+      var durationMs = nowMs() - t0;
+      state.lastCall = {
+        tool: tool.name, args: args, durationMs: durationMs,
+        serverUrl: state.serverUrl, proxyUrl: currentProxyUrl(),
+        effectiveUrl: state.effectiveUrl, usedAuth: usedAuth
+      };
+      addHistory({
+        tool: tool.name, args: args, durationMs: durationMs,
+        ok: false, summary: (e && e.message) || String(e)
+      });
       resultBox.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e, !!currentProxyUrl())) + '</div>';
     }).then(function () {
       btn.disabled = false;
@@ -612,14 +1271,71 @@
   function renderToolResult(res) {
     var box = $('#tool-result');
     box.innerHTML = '';
+    state.searchState = { query: '', matches: [], index: -1 };
     var isError = res && res.isError === true;
+    var call = state.lastCall;
+    var fullText = JSON.stringify(res, null, 2);
+    var size = formatBytes(byteLen(fullText));
+    var dur = call && call.durationMs != null ? Math.round(call.durationMs) + ' ms' : '';
+
+    // Header: title · size · duration + actions.
     var head = el('div', 'result-head');
-    head.innerHTML = '<span class="result-title">' + (isError ? 'Tool returned an error' : 'Result') + '</span>';
+    head.innerHTML = '<span class="result-title">' + (isError ? 'Tool returned an error' : 'Result') +
+      ' <span class="muted" style="font-weight:400">· ' + size + (dur ? ' · ' + dur : '') + '</span></span>';
+    var headBtns = el('span');
+    headBtns.style.display = 'flex';
+    headBtns.style.gap = '6px';
+    headBtns.style.flexWrap = 'wrap';
+    headBtns.style.justifyContent = 'flex-end';
+    var wrapBtn = el('button', 'mini-btn', 'Wrap: on');
+    wrapBtn.type = 'button';
+    wrapBtn.addEventListener('click', function () {
+      var off = box.classList.toggle('result-box-nowrap');
+      wrapBtn.textContent = off ? 'Wrap: off' : 'Wrap: on';
+    });
     var copyBtn = el('button', 'mini-btn', 'Copy JSON');
     copyBtn.type = 'button';
-    copyBtn.addEventListener('click', function () { copyText(JSON.stringify(res, null, 2), copyBtn); });
-    head.appendChild(copyBtn);
+    copyBtn.addEventListener('click', function () { copyText(fullText, copyBtn); });
+    var curlBtn = el('button', 'mini-btn', 'Copy as cURL');
+    curlBtn.type = 'button';
+    curlBtn.addEventListener('click', function () { copyText(buildCurl(state.lastCall), curlBtn); });
+    var dlBtn = el('button', 'mini-btn', 'Download');
+    dlBtn.type = 'button';
+    dlBtn.addEventListener('click', function () {
+      downloadFile('mcp-tool-result.json', fullText, 'application/json');
+      toast('Result downloaded');
+    });
+    var rerunBtn = el('button', 'mini-btn', 'Re-run');
+    rerunBtn.type = 'button';
+    rerunBtn.addEventListener('click', function () { callSelectedTool(); });
+    var saveBtn = el('button', 'mini-btn', 'Save');
+    saveBtn.type = 'button';
+    saveBtn.addEventListener('click', function () { saveCurrentCall(); });
+    headBtns.appendChild(wrapBtn);
+    headBtns.appendChild(copyBtn);
+    headBtns.appendChild(curlBtn);
+    headBtns.appendChild(dlBtn);
+    headBtns.appendChild(rerunBtn);
+    headBtns.appendChild(saveBtn);
+    head.appendChild(headBtns);
     box.appendChild(head);
+
+    // Search inside the result (summary blocks only).
+    var body = el('div', 'result-body');
+    var searchRow = el('div', 'result-search-row');
+    var searchInput = document.createElement('input');
+    searchInput.type = 'text';
+    searchInput.placeholder = 'Search result…';
+    searchInput.setAttribute('aria-label', 'Search result');
+    searchInput.autocomplete = 'off';
+    var countEl = el('span', 'search-count');
+    searchInput.addEventListener('input', function () { applySearch(body, this.value, countEl); });
+    searchInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); jumpToSearchMatch(state.searchState.index + 1); }
+    });
+    searchRow.appendChild(searchInput);
+    searchRow.appendChild(countEl);
+    box.appendChild(searchRow);
 
     var texts = [];
     if (res && Array.isArray(res.content)) {
@@ -633,19 +1349,19 @@
     var hasSummary = texts.length > 0 || hasStructured;
     var truncMsg = 'Truncated — Copy JSON has the full response.';
 
-    // Summary first: the meaningful payload only.
+    // Summary first: the meaningful payload only, each block copyable.
     texts.forEach(function (t) {
-      box.appendChild(textBlock(t, isError, truncMsg));
+      body.appendChild(blockWithCopy(textBlock(t, isError, truncMsg), t));
     });
     if (hasStructured) {
       var label = el('div', 'result-sub', 'structuredContent');
-      box.appendChild(label);
+      body.appendChild(label);
       var sp = document.createElement('pre');
       sp.className = 'result-json';
       var sr = highlightJson(res.structuredContent);
       sp.innerHTML = sr.html;
-      box.appendChild(sp);
-      if (sr.truncated) box.appendChild(el('div', 'trunc-note', truncMsg));
+      body.appendChild(blockWithCopy(sp, JSON.stringify(res.structuredContent, null, 2)));
+      if (sr.truncated) body.appendChild(el('div', 'trunc-note', truncMsg));
     }
     if (!hasSummary) {
       // Nothing summarizable: the full result IS the summary.
@@ -653,24 +1369,68 @@
       raw.className = 'result-json';
       var rr = highlightJson(res);
       raw.innerHTML = rr.html;
-      box.appendChild(raw);
-      if (rr.truncated) box.appendChild(el('div', 'trunc-note', truncMsg));
+      body.appendChild(raw);
+      if (rr.truncated) body.appendChild(el('div', 'trunc-note', truncMsg));
+      box.appendChild(body);
       return;
     }
-    // Full raw result, collapsed by default.
-    var fullText = JSON.stringify(res, null, 2);
+    box.appendChild(body);
+
+    // Full raw result as a collapsible JSON tree, collapsed by default.
     var details = document.createElement('details');
     details.className = 'full-response';
     var summary = document.createElement('summary');
-    summary.textContent = 'Full response · ' + formatBytes(byteLen(fullText));
+    summary.textContent = 'Full response · ' + size;
     details.appendChild(summary);
-    var fp = document.createElement('pre');
-    fp.className = 'result-json';
-    var fr = highlightJson(res);
-    fp.innerHTML = fr.html;
-    details.appendChild(fp);
-    if (fr.truncated) details.appendChild(el('div', 'trunc-note', truncMsg));
+    var treeActions = el('div', 'tree-actions');
+    var expandBtn = el('button', 'mini-btn', 'Expand all');
+    expandBtn.type = 'button';
+    var collapseBtn = el('button', 'mini-btn', 'Collapse all');
+    collapseBtn.type = 'button';
+    treeActions.appendChild(expandBtn);
+    treeActions.appendChild(collapseBtn);
+    details.appendChild(treeActions);
+    var treeBox = el('div', 'json-tree');
+    var treeRes = renderJsonTree(res, treeBox);
+    if (treeRes.truncated) {
+      treeBox.appendChild(el('div', 'trunc-note', 'Tree cut at 500 nodes — Copy JSON has the full response.'));
+    }
+    expandBtn.addEventListener('click', function () {
+      Array.prototype.forEach.call(treeBox.querySelectorAll('details.jt-node'), function (d) { d.open = true; });
+    });
+    collapseBtn.addEventListener('click', function () {
+      Array.prototype.forEach.call(treeBox.querySelectorAll('details.jt-node'), function (d) { d.open = false; });
+    });
+    details.appendChild(treeBox);
     box.appendChild(details);
+  }
+
+  // Save the last tool call into a named collection (prompted).
+  function saveCurrentCall() {
+    var call = state.lastCall;
+    if (!call) { toast('Call a tool first.'); return; }
+    var name = askUser('Name for this saved call', call.tool + ' · ' + new Date().toLocaleTimeString([], { hour12: false }));
+    if (name === null) return;
+    var collection = askUser('Collection', 'General');
+    if (collection === null) return;
+    saveSavedCall({
+      name: name || call.tool,
+      collection: collection || 'General',
+      serverUrl: call.serverUrl,
+      tool: call.tool,
+      args: call.args
+    });
+    toast('Saved to ' + (collection || 'General'));
+  }
+
+  function askUser(msg, def) {
+    try {
+      if (typeof prompt === 'function') {
+        var v = prompt(msg, def);
+        return v === null ? null : (v || def);
+      }
+    } catch (e) { /* jsdom and other prompt-less environments */ }
+    return def;
   }
 
   /* ------------------------------------------------------------------ */
@@ -679,7 +1439,7 @@
 
   function renderResources(filter) {
     var list = $('#resources-list');
-    var resources = (state.client ? state.client.resources : []) || [];
+    var resources = currentLists().resources;
     var q = (filter || '').toLowerCase();
     var shown = resources.filter(function (r) {
       return !q || r.uri.toLowerCase().indexOf(q) !== -1 ||
@@ -723,13 +1483,13 @@
         var head = el('div', 'result-sub', escapeHtml(c.uri || r.uri) + (c.mimeType ? ' · ' + escapeHtml(c.mimeType) : ''));
         body.appendChild(head);
         if (c.text !== undefined) {
-          body.appendChild(textBlock(c.text, false));
+          body.appendChild(blockWithCopy(textBlock(c.text, false), c.text));
         } else {
           var jp = document.createElement('pre');
           jp.className = 'result-json';
           var jr = highlightJson(c);
           jp.innerHTML = jr.html;
-          body.appendChild(jp);
+          body.appendChild(blockWithCopy(jp, JSON.stringify(c, null, 2)));
           if (jr.truncated) body.appendChild(el('div', 'trunc-note', 'Truncated — showing the first ~200 KB.'));
         }
       });
@@ -739,6 +1499,16 @@
         copyText(contents.map(function (c) { return c.text || ''; }).join('\n'), copyBtn);
       });
       body.appendChild(copyBtn);
+      var dlBtn = el('button', 'mini-btn', 'Download');
+      dlBtn.type = 'button';
+      dlBtn.addEventListener('click', function () {
+        var isJson = contents.some(function (c) { return (c.mimeType || '').indexOf('json') !== -1; });
+        var text = contents.map(function (c) { return c.text || JSON.stringify(c, null, 2); }).join('\n');
+        var name = 'mcp-resource-' + (r.uri.split('/').pop() || 'content').replace(/[^A-Za-z0-9._-]/g, '_');
+        downloadFile(name + (isJson ? '.json' : '.txt'), text, isJson ? 'application/json' : 'text/plain');
+        toast('Resource downloaded');
+      });
+      body.appendChild(dlBtn);
     }).catch(function (e) {
       body.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e, !!currentProxyUrl())) + '</div>';
     });
@@ -750,7 +1520,7 @@
 
   function renderPrompts(filter) {
     var list = $('#prompts-list');
-    var prompts = (state.client ? state.client.prompts : []) || [];
+    var prompts = currentLists().prompts;
     var q = (filter || '').toLowerCase();
     var shown = prompts.filter(function (p) {
       return !q || p.name.toLowerCase().indexOf(q) !== -1 ||
@@ -798,6 +1568,10 @@
     var p = state.selectedPrompt;
     if (!p || !state.client) return;
     var args;
+    if (state.promptForm && state.promptForm.validate) {
+      var errs = state.promptForm.validate();
+      if (errs.length) { toast(errs[0].name + ': ' + errs[0].msg); return; }
+    }
     try { args = state.promptForm.getValues(); } catch (e) { toast(e.message); return; }
     var btn = $('#btn-get-prompt');
     btn.disabled = true;
@@ -817,12 +1591,12 @@
         box.appendChild(role);
         var c = m.content;
         if (c && c.text) {
-          box.appendChild(textBlock(c.text, false));
+          box.appendChild(blockWithCopy(textBlock(c.text, false), c.text));
         } else {
           var jp = document.createElement('pre');
           jp.className = 'result-json';
           jp.innerHTML = highlightJson(c).html;
-          box.appendChild(jp);
+          box.appendChild(blockWithCopy(jp, JSON.stringify(c, null, 2)));
         }
       });
     }).catch(function (e) {
@@ -831,6 +1605,256 @@
       btn.disabled = false;
       btn.textContent = 'Get prompt';
     });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Saved calls + bookmarks + share links + data export/import         */
+  /* ------------------------------------------------------------------ */
+
+  function loadSavedCalls() {
+    var s = loadJson(SAVED_KEY, []);
+    return Array.isArray(s) ? s : [];
+  }
+  function saveSavedCall(entry) {
+    var list = loadSavedCalls();
+    entry.id = 's' + Date.now() + Math.floor(Math.random() * 1000);
+    entry.ts = new Date().toISOString();
+    list.unshift(scrubForStorage(entry));
+    saveJson(SAVED_KEY, list);
+    renderSaved();
+    return entry;
+  }
+  function loadSavedCallEntry(s) {
+    if (!s) return;
+    if (state.serverUrl && s.serverUrl && s.serverUrl !== state.serverUrl) {
+      toast('Saved for a different server — connect to it first.');
+      return;
+    }
+    loadEntryIntoTool({ tool: s.tool, args: s.args || {} }, false);
+  }
+  function renderSavedCalls() {
+    var wrap = $('#saved-list');
+    var list = loadSavedCalls();
+    wrap.innerHTML = '';
+    if (!list.length) {
+      wrap.innerHTML = '<p class="muted">No saved calls yet. Call a tool, then tap Save on the result.</p>';
+      return;
+    }
+    var groups = {};
+    var order = [];
+    list.forEach(function (s) {
+      var c = s.collection || 'General';
+      if (!groups[c]) { groups[c] = []; order.push(c); }
+      groups[c].push(s);
+    });
+    order.forEach(function (c) {
+      wrap.appendChild(el('div', 'saved-group-label', escapeHtml(c)));
+      groups[c].forEach(function (s) {
+        var row = el('div', 'item-row');
+        row.innerHTML = '<span class="item-name">' + escapeHtml(s.name) + '</span>' +
+          '<span class="item-desc">' + escapeHtml(s.tool) + ' · ' + escapeHtml(hostOf(s.serverUrl || '')) +
+          ' · ' + escapeHtml(timeStr(s.ts)) + '</span>';
+        var actions = el('div', 'row');
+        actions.style.marginTop = '8px';
+        var loadBtn = el('button', 'mini-btn', 'Load');
+        loadBtn.type = 'button';
+        loadBtn.addEventListener('click', function (ev) { ev.stopPropagation(); loadSavedCallEntry(s); });
+        var delBtn = el('button', 'mini-btn danger', 'Delete');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          saveJson(SAVED_KEY, loadSavedCalls().filter(function (x) { return x.id !== s.id; }));
+          renderSaved();
+        });
+        actions.appendChild(loadBtn);
+        actions.appendChild(delBtn);
+        row.appendChild(actions);
+        row.addEventListener('click', function () { loadSavedCallEntry(s); });
+        wrap.appendChild(row);
+      });
+    });
+  }
+
+  function loadBookmarks() {
+    var b = loadJson(BOOKMARKS_KEY, []);
+    return Array.isArray(b) ? b : [];
+  }
+  function saveBookmark(name, url, proxy) {
+    var list = loadBookmarks().filter(function (b) { return b.url !== url; });
+    var bm = { id: 'b' + Date.now(), name: name, url: url, proxy: proxy || '', ts: Date.now() };
+    list.unshift(bm);
+    saveJson(BOOKMARKS_KEY, list);
+    renderBookmarks();
+    return bm;
+  }
+  function renderBookmarks() {
+    var wrap = $('#bookmarks-list');
+    var list = loadBookmarks();
+    wrap.innerHTML = '';
+    if (!list.length) {
+      wrap.innerHTML = '<p class="muted">No bookmarks yet. Tap “Bookmark server” above to save this one.</p>';
+      return;
+    }
+    list.forEach(function (b) {
+      var row = el('div', 'item-row');
+      row.innerHTML = '<span class="item-name">' + escapeHtml(b.name) + '</span>' +
+        '<span class="item-desc">' + escapeHtml(b.url) + (b.proxy ? ' · proxy set' : '') + '</span>';
+      var actions = el('div', 'row');
+      actions.style.marginTop = '8px';
+      var delBtn = el('button', 'mini-btn danger', 'Delete');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        saveJson(BOOKMARKS_KEY, loadBookmarks().filter(function (x) { return x.id !== b.id; }));
+        renderBookmarks();
+      });
+      actions.appendChild(delBtn);
+      row.appendChild(actions);
+      row.addEventListener('click', function () {
+        $('#url-input').value = b.url;
+        if (b.proxy) { $('#proxy-input').value = b.proxy; saveStored(PROXY_KEY, b.proxy); }
+        renderAuthState(b.url);
+        toast('Loaded ' + b.name + ' — tap Connect.');
+      });
+      wrap.appendChild(row);
+    });
+  }
+  function renderSaved() {
+    renderBookmarks();
+    renderSavedCalls();
+  }
+
+  function bookmarkCurrentServer() {
+    var url = $('#url-input').value.trim();
+    if (!url) { toast('Enter a server URL first.'); return; }
+    var name = askUser('Name for this server', hostOf(url));
+    if (name === null) return;
+    saveBookmark(name || hostOf(url), url, currentProxyUrl());
+    toast('Bookmarked ' + (name || hostOf(url)));
+  }
+
+  function shareLinkFor(url, proxy) {
+    var base = window.location.origin + window.location.pathname;
+    var q = '?server=' + encodeURIComponent(url);
+    if (proxy) q += '&proxy=' + encodeURIComponent(proxy);
+    return base + q;
+  }
+  function copyShareLink() {
+    var url = $('#url-input').value.trim();
+    if (!url) { toast('Enter a server URL first.'); return; }
+    copyText(shareLinkFor(url, currentProxyUrl()), $('#btn-share-link'));
+  }
+  function parseShareParams(search) {
+    try {
+      var p = new URLSearchParams(search || window.location.search);
+      return { server: p.get('server') || '', proxy: p.get('proxy') || '' };
+    } catch (e) { return { server: '', proxy: '' }; }
+  }
+
+  function readJsonFile(file, onData) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      try { onData(JSON.parse(reader.result)); }
+      catch (e) { toast('Import failed: not valid JSON.'); }
+    };
+    reader.onerror = function () { toast('Import failed: could not read file.'); };
+    reader.readAsText(file);
+  }
+
+  // Export: everything except tokens.
+  function exportDataObject() {
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      bookmarks: loadBookmarks(),
+      recents: loadRecents(),
+      savedCalls: loadSavedCalls(),
+      history: loadHistory(),
+      listsCache: loadJson(CACHE_KEY, {})
+    };
+  }
+  // Import: validate shape, ignore bad entries, never import tokens.
+  function importDataObject(data) {
+    if (!data || typeof data !== 'object') return { ok: false, msg: 'Not a valid export file.' };
+    function cleanList(v, keys) {
+      if (!Array.isArray(v)) return [];
+      return v.filter(function (item) {
+        return item && typeof item === 'object' &&
+          keys.every(function (k) { return item[k] !== undefined; });
+      }).map(function (item) {
+        var o = {};
+        keys.forEach(function (k) { o[k] = item[k]; });
+        if (item.id) o.id = String(item.id);
+        if (item.ts) o.ts = item.ts;
+        if (item.collection) o.collection = item.collection;
+        if (item.serverUrl) o.serverUrl = item.serverUrl;
+        if (item.transport) o.transport = item.transport;
+        if (item.durationMs !== undefined) o.durationMs = item.durationMs;
+        if (item.ok !== undefined) o.ok = !!item.ok;
+        if (item.summary) o.summary = item.summary;
+        return o;
+      });
+    }
+    var bm = cleanList(data.bookmarks, ['name', 'url']);
+    var rec = cleanList(data.recents, ['url']);
+    var sc = cleanList(data.savedCalls, ['name', 'tool', 'args']);
+    var hi = cleanList(data.history, ['tool', 'args']);
+    var cache = {};
+    if (data.listsCache && typeof data.listsCache === 'object') {
+      Object.keys(data.listsCache).forEach(function (u) {
+        var c = data.listsCache[u];
+        if (c && Array.isArray(c.tools) && Array.isArray(c.resources) && Array.isArray(c.prompts)) {
+          cache[u] = c;
+        }
+      });
+    }
+    saveJson(BOOKMARKS_KEY, bm);
+    saveJson(RECENTS_KEY, rec.slice(0, MAX_RECENTS));
+    saveJson(SAVED_KEY, sc);
+    saveJson(HISTORY_KEY, hi.slice(0, MAX_HISTORY));
+    saveJson(CACHE_KEY, cache);
+    renderRecents();
+    renderHistory();
+    renderSaved();
+    renderHistoryCount();
+    return {
+      ok: true,
+      counts: { bookmarks: bm.length, recents: rec.length, savedCalls: sc.length, history: hi.length }
+    };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Ping + server notifications                                         */
+  /* ------------------------------------------------------------------ */
+
+  function pingCurrent() {
+    var c = state.client;
+    if (!c || !c.connected) { toast('Not connected — tap Connect first.'); return; }
+    var t0 = nowMs();
+    c.ping().then(function () {
+      var ms = Math.round(nowMs() - t0);
+      $('#info-extra').textContent = 'Ping ok · ' + ms + ' ms';
+      toast('Ping ok · ' + ms + ' ms');
+    }).catch(function (e) {
+      $('#info-extra').textContent = 'Ping failed: ' + (e && e.message ? e.message : e);
+      toast('Ping failed');
+    });
+  }
+
+  // A server notification that a list changed: offer a refresh.
+  function handleServerNotification(msg) {
+    var method = (msg && msg.method) || '';
+    var label = null;
+    if (method === 'notifications/tools/list_changed') label = 'tool';
+    else if (method === 'notifications/resources/list_changed') label = 'resource';
+    else if (method === 'notifications/prompts/list_changed') label = 'prompt';
+    else return; // other notifications are ignored silently
+    toast('Server ' + label + ' list changed', { label: 'Refresh', fn: refreshLists });
+    var btn = $('#btn-refresh-lists');
+    if (btn) {
+      btn.style.borderColor = 'var(--accent)';
+      setTimeout(function () { btn.style.borderColor = ''; }, 4000);
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -865,8 +1889,32 @@
 
   function makeTransport(kind, url, headersFn) {
     if (kind === 'demo') return new MCP.DemoTransport();
-    if (kind === 'sse') return new MCP.SseTransport(url, { headers: headersFn });
-    return new MCP.StreamableHttpTransport(url, { headers: headersFn });
+    if (kind === 'sse') return new MCP.SseTransport(url, { headers: headersFn, onNotification: handleServerNotification });
+    return new MCP.StreamableHttpTransport(url, { headers: headersFn, onNotification: handleServerNotification });
+  }
+
+  // Remember a successful connection: last-server (for safe auto-reconnect)
+  // + cached capability lists (for instant offline browsing).
+  function rememberConnection(url, kind, proxyUrl, info) {
+    state.serverUrl = url;
+    state.serverKind = kind;
+    if (kind === 'demo') {
+      saveJson(LASTSERVER_KEY, { url: 'demo', transport: 'demo', proxy: '', kind: 'demo' });
+      return;
+    }
+    saveJson(LASTSERVER_KEY, {
+      url: url,
+      transport: ($('#transport-select').value || 'auto'),
+      proxy: proxyUrl || '',
+      kind: kind
+    });
+    if (info) {
+      saveListsCache(url, {
+        tools: info.tools || [],
+        resources: info.resources || [],
+        prompts: info.prompts || []
+      });
+    }
   }
 
   function connectWith(kind, url) {
@@ -883,6 +1931,7 @@
     // Route every request through the proxy when one is set: the browser
     // only ever talks to the proxy, the proxy talks to the server.
     var effectiveUrl = (kind === 'demo' || !proxyUrl) ? url : MCP.buildProxyUrl(proxyUrl, url);
+    state.effectiveUrl = effectiveUrl;
     var headersFn = kind === 'demo' ? undefined : authHeadersFor(url);
     var authHandler = kind === 'demo' ? null : makeAuthHandler(url, proxyUrl, manualToken);
 
@@ -890,7 +1939,8 @@
       ? 'Connecting… waking the proxy if needed (up to a minute on first try)'
       : 'Connecting…';
     setConnecting(true, connectingLabel);
-    state.logEntries = [];
+    // The log persists across connects now (capped + scrubbed in onLog),
+    // so a reconnect no longer wipes the transcript.
     renderLog();
 
     // A free-hosted proxy sleeps when idle and can take ~a minute to wake,
@@ -898,11 +1948,17 @@
     // transient failure is retried once inside the client (see onRetry).
     var timeoutMs = proxyUrl ? 90000 : 30000;
     var onRetry = function () { setStatus('connecting', 'Proxy did not answer — retrying…'); };
-    var client = new MCP.McpClient({ onLog: onLog, authHandler: authHandler, timeoutMs: timeoutMs, onRetry: onRetry });
+    var client = new MCP.McpClient({
+      onLog: onLog, authHandler: authHandler, timeoutMs: timeoutMs,
+      onRetry: onRetry, onNotification: handleServerNotification
+    });
     var label = kind === 'demo' ? 'Demo server' : url;
 
     function finishOk(info) {
       state.client = client;
+      state.cachedLists = null;
+      hideCacheNote();
+      rememberConnection(url, kind, proxyUrl, info);
       renderServerInfo(info);
       renderTools($('#search-tools').value);
       renderResources($('#search-resources').value);
@@ -934,9 +1990,15 @@
         client.connect(makeTransport('streamable', effectiveUrl, headersFn)).then(finishOk, function (e) {
           var is404 = e && e.code === 'HTTP' && /404|405/.test(e.message);
           if (is404) {
-            var client2 = new MCP.McpClient({ onLog: onLog, authHandler: authHandler, timeoutMs: timeoutMs, onRetry: onRetry });
+            var client2 = new MCP.McpClient({
+              onLog: onLog, authHandler: authHandler, timeoutMs: timeoutMs,
+              onRetry: onRetry, onNotification: handleServerNotification
+            });
             client2.connect(makeTransport('sse', effectiveUrl, headersFn)).then(function (info) {
               state.client = client2;
+              state.cachedLists = null;
+              hideCacheNote();
+              rememberConnection(url, kind, proxyUrl, info);
               renderServerInfo(info);
               renderTools(''); renderResources(''); renderPrompts('');
               setStatus('connected', 'Connected (SSE) · ' + ((info.serverInfo && info.serverInfo.name) || url));
@@ -990,6 +2052,51 @@
     state.selectedPrompt = null;
     setStatus('disconnected', 'Disconnected');
     $('#connect-error').style.display = 'none';
+    // Fall back to the cached lists for the last server, if any.
+    showCachedListsIfAny();
+  }
+
+  // Safe auto-reconnect on page load. A shared link (?server=...) only
+  // prefills the fields — it never connects by itself. Auto-connect
+  // happens ONLY when the prefilled server is the last-used one AND
+  // either it is the demo server or a stored, non-expired access token
+  // exists for it. An OAuth redirect is never triggered on page load.
+  function maybeAutoReconnect() {
+    if (state.connecting || state.client) return;
+    var shared = parseShareParams();
+    if (shared.server) {
+      $('#url-input').value = shared.server;
+      if (shared.proxy) {
+        $('#proxy-input').value = shared.proxy;
+        saveStored(PROXY_KEY, shared.proxy);
+      }
+      renderAuthState(shared.server);
+    }
+    var last = loadJson(LASTSERVER_KEY, null);
+    if (!last || !last.url) return;
+    var prefilled = $('#url-input').value.trim();
+    if (!shared.server && last.kind !== 'demo') {
+      $('#url-input').value = last.url;
+      if (last.proxy) $('#proxy-input').value = last.proxy;
+      $('#transport-select').value = last.transport || 'auto';
+      renderAuthState(last.url);
+      prefilled = last.url;
+    }
+    // Auto-connect only when the field shows the last server. A shared
+    // link never triggers an auto-connect by itself.
+    if (last.kind === 'demo') {
+      if (shared.server) return;
+      toast('Reconnecting to demo server…');
+      connectWith('demo', '');
+      return;
+    }
+    if (prefilled !== last.url) return;
+    var o = oauth();
+    var t = o && o.getStoredToken(last.url);
+    if (t && t.access_token && o && !o.isTokenExpired(last.url)) {
+      toast('Reconnecting to last server…');
+      connectWith(last.transport || 'auto', last.url);
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -1005,6 +2112,8 @@
       p.style.display = (p.id === 'tab-' + name) ? 'block' : 'none';
     });
     if (name === 'log') renderLog();
+    else if (name === 'history') renderHistory();
+    else if (name === 'saved') renderSaved();
   }
 
   /* ------------------------------------------------------------------ */
@@ -1029,6 +2138,11 @@
     setStatus('disconnected', 'Disconnected');
     renderRecents();
     renderAuthState($('#url-input').value.trim());
+    restoreLog();
+    renderHistoryCount();
+    renderSaved();
+    // Offline browsing: cached lists for the last server, if any.
+    showCachedListsIfAny();
 
     $('#btn-connect').addEventListener('click', function () {
       if (state.client && state.client.connected) { disconnect(); return; }
@@ -1058,12 +2172,24 @@
       renderAuthState($('#url-input').value.trim());
     });
     $('#btn-sign-out').addEventListener('click', signOutCurrent);
+    $('#btn-refresh-token').addEventListener('click', refreshTokenCurrent);
+    $('#btn-bookmark').addEventListener('click', bookmarkCurrentServer);
+    $('#btn-share-link').addEventListener('click', copyShareLink);
+    $('#btn-ping').addEventListener('click', pingCurrent);
+    $('#btn-refresh-lists').addEventListener('click', refreshLists);
+    $('#btn-disconnect').addEventListener('click', disconnect);
+    $('#btn-history-clear').addEventListener('click', function () {
+      saveJson(HISTORY_KEY, []);
+      renderHistory();
+      toast('History cleared');
+    });
 
     // OAuth callback: if the authorization server just redirected back
     // with ?code=...&state=..., exchange the code for tokens, strip the
-    // query params, and auto-connect with the new token.
+    // query params, and auto-connect with the new token. Otherwise (no
+    // callback) fall through to the safe auto-reconnect below.
     window._mcpOAuth.handleCallback(window.location.search).then(function (res) {
-      if (!res) return;
+      if (!res) { maybeAutoReconnect(); return; }
       $('#url-input').value = res.serverUrl;
       if (res.proxyUrl) {
         $('#proxy-input').value = res.proxyUrl;
@@ -1074,6 +2200,7 @@
       connectWith('auto', res.serverUrl);
     }).catch(function (e) {
       toast('Sign-in failed: ' + (e && e.message ? e.message : e));
+      maybeAutoReconnect();
     });
 
     $$('.tab-btn').forEach(function (b) {
@@ -1105,17 +2232,86 @@
       copyText(JSON.stringify(state.logEntries, null, 2), this);
     });
     $('#btn-log-download').addEventListener('click', function () {
-      var blob = new Blob([JSON.stringify(state.logEntries, null, 2)], { type: 'application/json' });
-      var a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'mcp-inspector-log.json';
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+      downloadFile('mcp-inspector-log.json', JSON.stringify(state.logEntries, null, 2), 'application/json');
     });
     $('#btn-log-clear').addEventListener('click', function () {
       state.logEntries = [];
+      saveJson(LOG_KEY, []);
       renderLog();
+      var count = $('#log-count');
+      if (count) count.textContent = '0';
+    });
+    $('#log-filter').addEventListener('input', function () {
+      logFilter.text = this.value;
+      renderLog();
+    });
+    $('#log-dir-filter').addEventListener('change', function () {
+      logFilter.dir = this.value;
+      renderLog();
+    });
+
+    // Export / import (saved calls and all data).
+    $('#btn-export-saved').addEventListener('click', function () {
+      downloadFile('mcp-inspector-saved-calls.json', JSON.stringify(loadSavedCalls(), null, 2), 'application/json');
+      toast('Saved calls exported');
+    });
+    $('#btn-import-saved').addEventListener('click', function () { $('#import-saved-file').click(); });
+    $('#import-saved-file').addEventListener('change', function () {
+      var f = this.files && this.files[0];
+      if (!f) return;
+      this.value = '';
+      readJsonFile(f, function (data) {
+        var list = Array.isArray(data) ? data : (data && data.savedCalls);
+        if (!Array.isArray(list)) { toast('Import failed: expected a list of saved calls.'); return; }
+        var good = list.filter(function (s) {
+          return s && typeof s === 'object' && s.name && s.tool && s.args !== undefined;
+        });
+        var merged = loadSavedCalls();
+        good.forEach(function (s) {
+          merged.unshift(scrubForStorage({
+            name: s.name, collection: s.collection || 'General',
+            serverUrl: s.serverUrl || '', tool: s.tool, args: s.args
+          }));
+        });
+        saveJson(SAVED_KEY, merged);
+        renderSaved();
+        toast('Imported ' + good.length + ' saved call' + (good.length === 1 ? '' : 's'));
+      });
+    });
+    $('#btn-export-all').addEventListener('click', function () {
+      downloadFile('mcp-inspector-data.json', JSON.stringify(exportDataObject(), null, 2), 'application/json');
+      toast('All data exported (no tokens included)');
+    });
+    $('#btn-import-all').addEventListener('click', function () { $('#import-all-file').click(); });
+    $('#import-all-file').addEventListener('change', function () {
+      var f = this.files && this.files[0];
+      if (!f) return;
+      this.value = '';
+      readJsonFile(f, function (data) {
+        var res = importDataObject(data);
+        if (!res.ok) { toast('Import failed: ' + res.msg); return; }
+        var c = res.counts;
+        toast('Imported ' + c.bookmarks + ' bookmarks, ' + c.savedCalls + ' saved calls, ' +
+          c.history + ' history entries');
+      });
+    });
+
+    // Ctrl/Cmd+Enter calls the open tool (or gets the open prompt).
+    // Typing is never hijacked: it only fires on the explicit chord,
+    // and never while an IME composition is in progress.
+    document.addEventListener('keydown', function (e) {
+      if (e.isComposing) return;
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        var toolDetail = $('#tool-detail');
+        var promptDetail = $('#prompt-detail');
+        if (toolDetail && toolDetail.style.display !== 'none' && state.selectedTool) {
+          e.preventDefault();
+          callSelectedTool();
+        } else if (promptDetail && promptDetail.style.display !== 'none' && state.selectedPrompt) {
+          e.preventDefault();
+          getSelectedPrompt();
+        }
+      }
     });
 
     switchTab('tools');
@@ -1130,6 +2326,28 @@
   // Test hook (used by hidden_tests): exposes the pure render helpers.
   // Same pattern as window._mcpOAuth — harmless in production.
   if (typeof window !== 'undefined') {
-    window.__mcpInspector = { highlightJson: highlightJson, textBlock: textBlock };
+    window.__mcpInspector = {
+      highlightJson: highlightJson,
+      textBlock: textBlock,
+      buildForm: buildForm,
+      buildCurl: buildCurl,
+      renderJsonTree: renderJsonTree,
+      loadHistory: loadHistory,
+      addHistory: addHistory,
+      loadSavedCalls: loadSavedCalls,
+      saveSavedCall: saveSavedCall,
+      loadBookmarks: loadBookmarks,
+      saveBookmark: saveBookmark,
+      loadLastArgs: loadLastArgs,
+      saveLastArgs: saveLastArgs,
+      exportDataObject: exportDataObject,
+      importDataObject: importDataObject,
+      scrubForStorage: scrubForStorage,
+      parseShareParams: parseShareParams,
+      shareLinkFor: shareLinkFor,
+      loadListsCache: loadListsCache,
+      saveListsCache: saveListsCache,
+      getState: function () { return state; }
+    };
   }
 })();

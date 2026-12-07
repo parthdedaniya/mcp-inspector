@@ -229,6 +229,10 @@
     this.fetchFn = opts.fetchFn || defaultFetch();
     this.sessionId = null;
     this.extraHeaders = opts.headers || {};
+    // Server notifications (e.g. notifications/tools/list_changed) can
+    // ride along in an SSE stream next to the reply; the app supplies
+    // this to hear about them.
+    this.onNotification = opts.onNotification || null;
   }
 
   StreamableHttpTransport.prototype.getSessionId = function () { return this.sessionId; };
@@ -304,10 +308,20 @@
           try { messages.push(JSON.parse(ev.data)); } catch (e) { /* ignore */ }
         }, signal).then(function () {
           if (messages.length === 0) return null;
-          for (var i = 0; i < messages.length; i++) {
-            if (messages[i].id !== undefined && messages[i].id === request.id) return messages[i];
+          // Server notifications can ride along in the same stream: hand
+          // them to onNotification instead of mistaking one for the reply.
+          var replies = [];
+          messages.forEach(function (m) {
+            if (m && m.method !== undefined && m.id === undefined) {
+              if (self.onNotification) { try { self.onNotification(m); } catch (e) { /* ignore */ } }
+            } else {
+              replies.push(m);
+            }
+          });
+          for (var i = 0; i < replies.length; i++) {
+            if (replies[i].id !== undefined && replies[i].id === request.id) return replies[i];
           }
-          return messages[messages.length - 1];
+          return replies.length ? replies[replies.length - 1] : null;
         });
       }
 
@@ -605,6 +619,7 @@
     if (method === 'tools/list') return { tools: DEMO_TOOLS };
     if (method === 'resources/list') return { resources: DEMO_RESOURCES };
     if (method === 'prompts/list') return { prompts: DEMO_PROMPTS };
+    if (method === 'ping') return {}; // liveness check: empty result
 
     if (method === 'tools/call') {
       var name = p.name;
@@ -1026,6 +1041,9 @@
     // Called (once, before the delay) when a transient NETWORK/TIMEOUT
     // failure is about to be retried — the UI uses it to say "retrying…".
     this.onRetry = opts.onRetry || null;
+    // Server notifications (tools/resources/prompts list changed, ...).
+    // The app supplies it; connect() forwards it to the transport.
+    this.onNotification = opts.onNotification || null;
     this._authRedirectStarted = false;
     this.transport = null;
     this.nextId = 1;
@@ -1157,6 +1175,10 @@
     self.transport = transport;
     self.connected = false;
     self._authRedirectStarted = false;
+    // Forward server notifications to the transport that receives them.
+    if (self.onNotification && transport) {
+      try { transport.onNotification = self.onNotification; } catch (e) { /* ignore */ }
+    }
 
     var lastErr = null;
     var chain = Promise.resolve();
@@ -1243,6 +1265,11 @@
 
   McpClient.prototype.getPrompt = function (name, args) {
     return this.request('prompts/get', { name: name, arguments: args || {} });
+  };
+
+  // Liveness check: the server must answer with an empty result.
+  McpClient.prototype.ping = function () {
+    return this.request('ping');
   };
 
   // Friendly one-line explanation for a transport failure, for the UI.

@@ -15,6 +15,14 @@
 - **Demo server built in** — works instantly with no server at all (tools: `echo`, `add`, `current_time`, `uuid`, `greet`).
 - **Mobile-first** — single column, big tap targets, no horizontal overflow.
 - **Recent servers** — saved in `localStorage`.
+- **Call history** — every tool call (tool, args, duration, success/error) in a History tab; tap to load its args, Re-run to execute again. Last-used args are restored when you reopen a tool.
+- **Saved calls & collections** — save any call with a name + collection, export/import as JSON.
+- **Bookmarks & share links** — named server bookmarks, and copy a link (`?server=…&proxy=…`) that opens prefilled. Safe auto-reconnect on load: demo server, or a server with a stored non-expired token only — never an OAuth redirect from a link.
+- **Response tools** — syntax-highlighted JSON, summary-first with the full response as a collapsible JSON tree (click a value to copy it, copy its path), per-block copy, Copy as cURL (token redacted), download result, in-result search, word-wrap toggle, size + timing in the header.
+- **Smart forms** — prefill from schema `examples`/`default`, date/datetime inputs, enum dropdowns, and inline validation that blocks a call before it is sent.
+- **Log filters & persistence** — filter by text/direction, expand any entry to highlighted JSON, last 100 entries restored on reload (credentials scrubbed).
+- **Lists cache & refresh** — tools/resources/prompts cached per server for instant offline browsing (with a cache badge), Refresh lists button, and a Ping button. Server `list_changed` notifications offer a refresh.
+- **Data export/import** — one JSON file with bookmarks, recents, saved calls, history and cached lists; imports validate and never include tokens.
 
 ## Quick start
 

@@ -992,14 +992,24 @@
   }
 
   // First non-null entry of a type that may be a string or an array
-  // (servers emit e.g. type: ["string", "null"]).
+  // (servers emit e.g. type: ["string", "null"]). When there is no usable
+  // explicit type, infer it from the shape: servers commonly omit `type`
+  // when `properties` / `items` are present, and such a def must still
+  // render as an object / array (value-only inputs), not a text input.
+  // An explicit type always wins; a def with neither type nor shape
+  // stays 'string' as before.
   function schemaType(def) {
     var t = def && def.type;
     if (Array.isArray(t)) {
       for (var i = 0; i < t.length; i++) if (t[i] !== 'null') return t[i];
-      return 'string';
+      // only 'null' (or empty): fall through to shape inference
+    } else if (typeof t === 'string' && t) {
+      return t;
     }
-    return t || 'string';
+    if (def && def.properties && Object.keys(def.properties).length) return 'object';
+    if (def && def.items) return 'array';
+    if (def && def.additionalProperties && typeof def.additionalProperties === 'object') return 'object';
+    return 'string';
   }
 
   /* ------------------------------------------------------------------ */
@@ -1137,6 +1147,80 @@
         return;
       }
 
+      // Array whose items are objects with defined properties -> repeatable
+      // item editor: one nested fieldset per item, Add/Remove buttons.
+      // Value-only inputs per key — never a JSON textarea for known keys.
+      // Arrays of primitives, items without properties, and circular item
+      // schemas keep the JSON textarea below.
+      if (type === 'array' && def.items && !def.items.__circular &&
+          def.items.properties && Object.keys(def.items.properties).length) {
+        var awrap = el('div', 'field array-field');
+        var alabel = el('label');
+        alabel.innerHTML = escapeHtml(name) + (isReq ? ' <span class="req">*</span>' : '') +
+          (def.description ? ' <span class="field-desc">' + escapeHtml(def.description) + '</span>' : '');
+        awrap.appendChild(alabel);
+        var itemsBox = el('div', 'array-items');
+        awrap.appendChild(itemsBox);
+        var addBtn = el('button', 'mini-btn', '+ Add item');
+        addBtn.type = 'button';
+        awrap.appendChild(addBtn);
+        var errorElA = el('div', 'field-error');
+        errorElA.style.display = 'none';
+        awrap.appendChild(errorElA);
+        container.appendChild(awrap);
+
+        var itemForms = []; // {sub, block}
+        function renumberItems() {
+          itemForms.forEach(function (it, i) {
+            var h = it.block.querySelector('.array-item-head span');
+            if (h) h.textContent = 'Item ' + (i + 1);
+          });
+        }
+        function addItem(initialVals) {
+          var block = el('div', 'array-item');
+          var head = el('div', 'array-item-head');
+          head.appendChild(el('span', '', 'Item ' + (itemForms.length + 1)));
+          var rm = el('button', 'mini-btn danger', 'Remove');
+          rm.type = 'button';
+          head.appendChild(rm);
+          block.appendChild(head);
+          var body = el('div', 'nested-body');
+          block.appendChild(body);
+          itemsBox.appendChild(block);
+          var sub = buildForm(def.items, body, root || schema);
+          var it = { sub: sub, block: block };
+          rm.addEventListener('click', function () {
+            var pos = itemForms.indexOf(it);
+            if (pos !== -1) itemForms.splice(pos, 1);
+            block.remove();
+            renumberItems();
+          });
+          itemForms.push(it);
+          if (initialVals && typeof initialVals === 'object') sub.setValues(initialVals);
+          renumberItems();
+          return it;
+        }
+        function clearItems() {
+          while (itemForms.length) {
+            var it0 = itemForms[0];
+            itemForms.splice(0, 1);
+            it0.block.remove();
+          }
+        }
+        addBtn.addEventListener('click', function () { addItem(); });
+        var initialArr = prefill(def);
+        if (Array.isArray(initialArr)) {
+          initialArr.forEach(function (v) { addItem(v); });
+        } else if (isReq) {
+          addItem(); // required array: start with one empty item
+        }
+        fields.push({ name: name, type: 'array', arrayItems: true, required: isReq,
+          errorEl: errorElA, wrap: awrap,
+          _addItem: addItem, _clearItems: clearItems,
+          _itemForms: function () { return itemForms; } });
+        return;
+      }
+
       var wrap = el('div', 'field');
       var label = el('label');
       label.innerHTML = escapeHtml(name) + (isReq ? ' <span class="req">*</span>' : '') +
@@ -1202,11 +1286,15 @@
         if (f.input) f.input.classList.remove('invalid');
         if (f.wrap) f.wrap.classList.remove('invalid');
         if (f.nested && f.sub._clearHints) f.sub._clearHints();
+        if (f.arrayItems && f._itemForms) f._itemForms().forEach(function (it) {
+          if (it.sub._clearHints) it.sub._clearHints();
+        });
       });
     }
     function paintErrors(errors) {
       clearHints();
       var nestedGroups = {};
+      var arrayGroups = {}; // top -> idx -> [{name, msg}]
       errors.forEach(function (err) {
         var f = null;
         fields.forEach(function (fld) { if (fld.name === err.name) f = fld; });
@@ -1217,23 +1305,43 @@
           if (f.wrap) f.wrap.classList.add('invalid');
           return;
         }
-        var dot = err.name.indexOf('.');
-        if (dot !== -1) {
-          var top = err.name.slice(0, dot);
-          fields.forEach(function (fld) {
-            if (fld.name === top && fld.nested) {
-              (nestedGroups[top] = nestedGroups[top] || []).push({ name: err.name.slice(dot + 1), msg: err.msg });
-            }
-          });
-        }
+        // Dotted path: nested object "user.address.city" (top "user") or
+        // array item "filters[0].userId" (top "filters", index 0).
+        var m = err.name.match(/^([^\.\[]+)(?:\[(\d+)\])?\.(.+)$/);
+        if (!m) return;
+        var top = m[1], idx = m[2], rest = m[3];
+        fields.forEach(function (fld) {
+          if (fld.name !== top) return;
+          if (idx !== undefined && fld.arrayItems) {
+            (arrayGroups[top] = arrayGroups[top] || {})[idx] =
+              (arrayGroups[top][idx] || []);
+            arrayGroups[top][idx].push({ name: rest, msg: err.msg });
+          } else if (idx === undefined && fld.nested) {
+            (nestedGroups[top] = nestedGroups[top] || []).push({ name: rest, msg: err.msg });
+          }
+        });
       });
       Object.keys(nestedGroups).forEach(function (top) {
         fields.forEach(function (fld) { if (fld.name === top && fld.nested) fld.sub._paint(nestedGroups[top]); });
       });
+      Object.keys(arrayGroups).forEach(function (top) {
+        fields.forEach(function (fld) {
+          if (fld.name !== top || !fld.arrayItems) return;
+          var forms = fld._itemForms();
+          Object.keys(arrayGroups[top]).forEach(function (idx) {
+            var it = forms[Number(idx)];
+            if (it) it.sub._paint(arrayGroups[top][idx]);
+          });
+          fld.errorEl.textContent = 'Check the item fields below.';
+          fld.errorEl.style.display = 'block';
+          fld.wrap.classList.add('invalid');
+        });
+      });
     }
 
     // Collect values + per-field errors without throwing.
-    // Nested errors carry dotted paths (e.g. "address.city").
+    // Nested errors carry dotted paths (e.g. "address.city");
+    // array-item errors carry indexed paths (e.g. "filters[0].userId").
     function collect() {
       var out = {};
       var errors = [];
@@ -1249,6 +1357,24 @@
           } else if (f.required) {
             errors.push({ name: f.name, msg: 'Required — fill in ' + f.name + '.' });
           }
+          return;
+        }
+        if (f.arrayItems) {
+          var arr = [];
+          f._itemForms().forEach(function (it, i) {
+            var r = it.sub._collect();
+            if (r.errors.length) {
+              r.errors.forEach(function (e) {
+                errors.push({ name: f.name + '[' + i + '].' + e.name, msg: e.msg });
+              });
+            } else if (Object.keys(r.values).length) {
+              arr.push(r.values);
+            }
+            // Fully-empty items are skipped; a required field with no
+            // items at all errors below.
+          });
+          if (arr.length) out[f.name] = arr;
+          else if (f.required) errors.push({ name: f.name, msg: 'Required — add at least one item.' });
           return;
         }
         var v;
@@ -1308,6 +1434,12 @@
         var v = obj[f.name];
         if (v === undefined) return;
         if (f.nested) { if (v && typeof v === 'object') f.sub.setValues(v); return; }
+        if (f.arrayItems) {
+          f._clearItems();
+          if (Array.isArray(v)) v.forEach(function (el) { f._addItem(el); });
+          else if (f.required) f._addItem();
+          return;
+        }
         if (f.type === 'boolean') f.input.checked = !!v;
         else if (f.type === 'array' || f.type === 'object') f.input.value = JSON.stringify(v);
         else f.input.value = String(v);

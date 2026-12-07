@@ -392,6 +392,13 @@
   .nested-fieldset legend .req { color: var(--red); }
   .nested-fieldset.invalid { border-color: rgba(255, 112, 112, 0.6); }
   .nested-body .field:last-child { margin-bottom: 0; }
+  .array-items { display: flex; flex-direction: column; gap: 10px; margin: 8px 0; }
+  .array-item { border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+  .array-item.invalid { border-color: rgba(255, 112, 112, 0.6); }
+  .array-item-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .array-item-head span { font-size: 13px; font-weight: 700; }
+  .array-item .nested-body .field:last-child { margin-bottom: 0; }
+  .array-field.invalid { border-color: rgba(255, 112, 112, 0.6); }
   details.schema { margin: 10px 0; }
   details.schema summary { color: var(--muted); font-size: 13px; cursor: pointer; padding: 6px 0; }
   .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }

@@ -856,28 +856,253 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* ------------------------------------------------------------------ */
+  /* JSON Schema resolution — $ref / allOf / anyOf / oneOf              */
+  /*                                                                     */
+  /* Real MCP servers emit schemas the old top-level-properties read    */
+  /* could not see: top-level $refs, allOf merges, anyOf/oneOf          */
+  /* branches, property $refs and nested objects. deepResolveSchema     */
+  /* normalises all of those into one plain schema before the form is   */
+  /* built, so every control below works on resolved definitions.       */
+  /* ------------------------------------------------------------------ */
+
+  // Marker for a schema node that references itself (directly or through
+  // a chain of $refs). Rendered as a raw-JSON textarea, never recursed.
+  var CIRCULAR_SCHEMA = { type: 'object', __circular: true,
+    description: 'Circular reference — enter as JSON.' };
+
+  // Follow a local JSON Pointer ("#/$defs/Foo", "#/definitions/Bar",
+  // "#/properties/a/properties/b") inside the root schema. Returns the
+  // target object or null for non-local / dangling references.
+  function lookupJsonPointer(root, ref) {
+    if (typeof ref !== 'string' || ref.charAt(0) !== '#') return null;
+    if (ref === '#') return root;
+    if (ref.charAt(1) !== '/') return null;
+    var parts = ref.slice(2).split('/');
+    var cur = root;
+    for (var i = 0; i < parts.length; i++) {
+      var key = decodeURIComponent(parts[i].replace(/~1/g, '/').replace(/~0/g, '~'));
+      if (!cur || typeof cur !== 'object' || cur[key] === undefined) return null;
+      cur = cur[key];
+    }
+    return cur;
+  }
+
+  // Merge one resolved subschema into an allOf accumulator.
+  function mergeAllOfInto(acc, sub) {
+    if (!sub || typeof sub !== 'object') return;
+    for (var k in sub) {
+      if (k === '__circular') continue; // a circular branch must not poison the merge
+      if (k === 'properties') {
+        acc.props = acc.props || {};
+        for (var p in sub.properties) acc.props[p] = sub.properties[p];
+      } else if (k === 'required' && Array.isArray(sub.required)) {
+        sub.required.forEach(function (n) { if (acc.required.indexOf(n) === -1) acc.required.push(n); });
+      } else if (acc.base[k] === undefined) {
+        acc.base[k] = sub[k];
+      }
+    }
+  }
+
+  // Resolve ONE schema node: follow $ref chains, merge allOf, unwrap
+  // anyOf/oneOf to the first branch that is an object with properties
+  // (else the first branch). `stack` holds schema objects on the current
+  // resolution path; a repeat means a cycle -> CIRCULAR_SCHEMA.
+  // Does NOT recurse into properties — deepResolveSchema does that.
+  function resolveNode(schema, root, stack) {
+    if (!schema || typeof schema !== 'object') return schema || {};
+    if (stack.indexOf(schema) !== -1) return CIRCULAR_SCHEMA;
+    if (typeof schema.$ref === 'string') {
+      var target = lookupJsonPointer(root, schema.$ref);
+      if (!target || typeof target !== 'object') {
+        return { type: 'object', __circular: true,
+          description: 'Unresolved reference ' + schema.$ref + ' — enter as JSON.' };
+      }
+      if (stack.indexOf(target) !== -1) return CIRCULAR_SCHEMA;
+      // NOTE: push only the referrer, not the target — the target is
+      // checked against the stack on entry to its own resolution, and
+      // pushing it here would falsely report every $ref as circular.
+      var r = resolveNode(target, root, stack.concat([schema]));
+      var m = {};
+      for (var k in r) m[k] = r[k];
+      for (var k2 in schema) if (k2 !== '$ref') m[k2] = schema[k2];
+      return m;
+    }
+    if (Array.isArray(schema.allOf) && schema.allOf.length) {
+      var acc = { base: {}, props: null, required: [] };
+      var stack2 = stack.concat([schema]);
+      schema.allOf.forEach(function (sub) { mergeAllOfInto(acc, resolveNode(sub, root, stack2)); });
+      for (var k3 in schema) {
+        if (k3 === 'allOf') continue;
+        if (k3 === 'properties') {
+          acc.props = acc.props || {};
+          for (var p in schema.properties) acc.props[p] = schema.properties[p];
+        } else if (k3 === 'required' && Array.isArray(schema.required)) {
+          schema.required.forEach(function (n) { if (acc.required.indexOf(n) === -1) acc.required.push(n); });
+        } else if (acc.base[k3] === undefined) acc.base[k3] = schema[k3];
+      }
+      if (acc.props) acc.base.properties = acc.props;
+      if (acc.required.length) acc.base.required = acc.required;
+      return acc.base;
+    }
+    var branches = schema.anyOf || schema.oneOf;
+    if (Array.isArray(branches) && branches.length) {
+      var stack3 = stack.concat([schema]);
+      var picked = null;
+      for (var i = 0; i < branches.length; i++) {
+        var b = resolveNode(branches[i], root, stack3);
+        if (b && b.properties && Object.keys(b.properties).length) { picked = b; break; }
+      }
+      if (!picked) picked = resolveNode(branches[0], root, stack3);
+      var out = {};
+      for (var k4 in picked) out[k4] = picked[k4];
+      for (var k5 in schema) if (k5 !== 'anyOf' && k5 !== 'oneOf') out[k5] = schema[k5];
+      return out;
+    }
+    return schema;
+  }
+
+  // Fully resolve a schema: resolveNode at every node, recursing into
+  // properties / items / additionalProperties. `stack` is the resolution
+  // path (schema objects already being resolved above us); a $ref back
+  // to one of them yields the circular marker instead of looping.
+  // Returns a fresh object tree — the input schema is never mutated.
+  function deepResolveSchema(schema, root, stack) {
+    if (!schema || typeof schema !== 'object') return schema;
+    root = root || schema;
+    stack = stack || [];
+    var resolved = resolveNode(schema, root, stack);
+    if (!resolved || typeof resolved !== 'object' || resolved.__circular) return resolved;
+    var out = {};
+    for (var k in resolved) out[k] = resolved[k];
+    var stack2 = stack.concat([schema]);
+    if (resolved.properties && typeof resolved.properties === 'object') {
+      out.properties = {};
+      for (var p in resolved.properties) {
+        out.properties[p] = deepResolveSchema(resolved.properties[p], root, stack2);
+      }
+    }
+    if (resolved.items && typeof resolved.items === 'object') {
+      out.items = deepResolveSchema(resolved.items, root, stack2);
+    }
+    if (resolved.additionalProperties && typeof resolved.additionalProperties === 'object') {
+      out.additionalProperties = deepResolveSchema(resolved.additionalProperties, root, stack2);
+    }
+    return out;
+  }
+
+  // First non-null entry of a type that may be a string or an array
+  // (servers emit e.g. type: ["string", "null"]).
+  function schemaType(def) {
+    var t = def && def.type;
+    if (Array.isArray(t)) {
+      for (var i = 0; i < t.length; i++) if (t[i] !== 'null') return t[i];
+      return 'string';
+    }
+    return t || 'string';
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Form generator — JSON Schema -> form, and back                      */
   /* ------------------------------------------------------------------ */
+
+  // A schema with no fixed properties but additionalProperties: one JSON
+  // textarea holding the whole arguments object. Same form API as
+  // buildForm so callers need no special case.
+  function buildFreeform(container, resolved) {
+    var wrap = el('div', 'field');
+    var label = el('label');
+    label.innerHTML = 'arguments <span class="field-desc">Free-form JSON object — any keys allowed.</span>';
+    wrap.appendChild(label);
+    var input = document.createElement('textarea');
+    input.rows = 4;
+    input.placeholder = '{"key": "value"}';
+    input.dataset.jsonType = 'object';
+    wrap.appendChild(input);
+    var errorEl = el('div', 'field-error');
+    errorEl.style.display = 'none';
+    wrap.appendChild(errorEl);
+    container.appendChild(wrap);
+    function collect() {
+      var raw = input.value.trim();
+      if (raw === '') return { values: {}, errors: [] };
+      try {
+        var v = JSON.parse(raw);
+        if (!v || typeof v !== 'object' || Array.isArray(v)) {
+          return { values: {}, errors: [{ name: 'arguments', msg: 'Must be a JSON object.' }] };
+        }
+        return { values: v, errors: [] };
+      } catch (e) {
+        return { values: {}, errors: [{ name: 'arguments', msg: 'Invalid JSON.' }] };
+      }
+    }
+    function paint(errors) {
+      errorEl.style.display = 'none';
+      errorEl.textContent = '';
+      input.classList.remove('invalid');
+      if (errors.length) {
+        errorEl.textContent = errors[0].msg;
+        errorEl.style.display = 'block';
+        input.classList.add('invalid');
+      }
+    }
+    return {
+      getValues: function () {
+        var r = collect();
+        if (r.errors.length) throw new Error(r.errors.map(function (e) { return e.name + ': ' + e.msg; }).join('; '));
+        return r.values;
+      },
+      setValues: function (obj) {
+        input.value = obj && typeof obj === 'object' ? JSON.stringify(obj, null, 2) : '';
+        paint([]);
+      },
+      validate: function () { var r = collect(); paint(r.errors); return r.errors; },
+      _collect: collect,
+      _paint: paint,
+      _clearHints: function () { paint([]); }
+    };
+  }
 
   // Build a form for an object schema into `container`.
   // Returns { getValues(): object, setValues(obj): void,
   //           validate(): [{name, msg}] (also paints inline hints) }.
+  // The schema is deep-resolved first ($ref / allOf / anyOf / oneOf /
+  // nested objects), so the form matches what the server really expects.
+  // Object-typed properties render as nested fieldsets with their own
+  // sub-fields; circular references render as JSON textareas.
   // Prefill order per property: examples[0], then default.
-  function buildForm(schema, container) {
+  // `schema` may be undefined (server sent no inputSchema at all): the
+  // form says so and Raw JSON is the way to pass arguments.
+  function buildForm(schema, container, root) {
     container.innerHTML = '';
-    var fields = []; // {name, type, input, required, errorEl, def}
-    var props = (schema && schema.properties) || {};
-    var required = (schema && schema.required) || [];
+    var EMPTY = {
+      getValues: function () { return {}; },
+      setValues: function () {},
+      validate: function () { return []; },
+      _collect: function () { return { values: {}, errors: [] }; },
+      _paint: function () {},
+      _clearHints: function () {}
+    };
+    if (schema === undefined || schema === null) {
+      container.innerHTML = '<p class="muted">No schema provided by the server — use Raw JSON to pass arguments.</p>';
+      return EMPTY;
+    }
+    var resolved = deepResolveSchema(schema, root || schema, []);
+    var props = (resolved && resolved.properties) || {};
+    var required = (resolved && resolved.required) || [];
     var names = Object.keys(props);
 
+    // Free-form object: no fixed properties, but any keys allowed.
+    if (!names.length && resolved && resolved.additionalProperties) {
+      return buildFreeform(container, resolved);
+    }
     if (!names.length) {
       container.innerHTML = '<p class="muted">This takes no arguments.</p>';
-      return {
-        getValues: function () { return {}; },
-        setValues: function () {},
-        validate: function () { return []; }
-      };
+      return EMPTY;
     }
+
+    var fields = []; // leaf: {name,type,input,required,errorEl,wrap}
+                     // nested: {name,type:'object',nested,sub,required,errorEl,wrap}
 
     // Value to prefill a field with: first example, else default.
     function prefill(def) {
@@ -888,8 +1113,30 @@
 
     names.forEach(function (name) {
       var def = props[name] || {};
-      var type = def.type || 'string';
+      var type = def.__circular ? 'object' : schemaType(def);
       var isReq = required.indexOf(name) !== -1;
+
+      // Object with its own properties -> nested fieldset, built recursively.
+      if (type === 'object' && def.properties && Object.keys(def.properties).length && !def.__circular) {
+        var fs = document.createElement('fieldset');
+        fs.className = 'nested-fieldset';
+        var legend = document.createElement('legend');
+        legend.innerHTML = escapeHtml(name) + (isReq ? ' <span class="req">*</span>' : '') +
+          (def.description ? ' <span class="field-desc">' + escapeHtml(def.description) + '</span>' : '');
+        fs.appendChild(legend);
+        var subBody = el('div', 'nested-body');
+        fs.appendChild(subBody);
+        var errorElN = el('div', 'field-error');
+        errorElN.style.display = 'none';
+        fs.appendChild(errorElN);
+        container.appendChild(fs);
+        var sub = buildForm(def, subBody, root || schema);
+        var initialN = prefill(def);
+        if (initialN !== undefined && initialN && typeof initialN === 'object') sub.setValues(initialN);
+        fields.push({ name: name, type: 'object', nested: true, sub: sub, required: isReq, errorEl: errorElN, wrap: fs });
+        return;
+      }
+
       var wrap = el('div', 'field');
       var label = el('label');
       label.innerHTML = escapeHtml(name) + (isReq ? ' <span class="req">*</span>' : '') +
@@ -920,7 +1167,11 @@
       } else if (type === 'array' || type === 'object') {
         input = document.createElement('textarea');
         input.rows = 3;
-        input.placeholder = type === 'array' ? 'JSON array, e.g. ["a", "b"]' : 'JSON object, e.g. {"key": "value"}';
+        var hint = type === 'array'
+          ? (def.items && schemaType(def.items) ? 'JSON array of ' + schemaType(def.items) + 's' : 'JSON array, e.g. ["a", "b"]')
+          : (def.__circular ? 'JSON object (circular schema — enter raw JSON)'
+            : (def.additionalProperties ? 'JSON object — any keys allowed' : 'JSON object, e.g. {"key": "value"}'));
+        input.placeholder = hint;
         if (initial !== undefined) input.value = JSON.stringify(initial);
         input.dataset.jsonType = type;
       } else if (type === 'string' && (def.format === 'date' || def.format === 'date-time')) {
@@ -941,33 +1192,65 @@
       errorEl.style.display = 'none';
       wrap.appendChild(errorEl);
       container.appendChild(wrap);
-      fields.push({ name: name, type: type, input: input, required: isReq, errorEl: errorEl });
+      fields.push({ name: name, type: type, input: input, required: isReq, errorEl: errorEl, wrap: wrap });
     });
 
     function clearHints() {
       fields.forEach(function (f) {
         f.errorEl.style.display = 'none';
         f.errorEl.textContent = '';
-        f.input.classList.remove('invalid');
+        if (f.input) f.input.classList.remove('invalid');
+        if (f.wrap) f.wrap.classList.remove('invalid');
+        if (f.nested && f.sub._clearHints) f.sub._clearHints();
       });
     }
     function paintErrors(errors) {
       clearHints();
+      var nestedGroups = {};
       errors.forEach(function (err) {
         var f = null;
         fields.forEach(function (fld) { if (fld.name === err.name) f = fld; });
-        if (!f) return;
-        f.errorEl.textContent = err.msg;
-        f.errorEl.style.display = 'block';
-        f.input.classList.add('invalid');
+        if (f) {
+          f.errorEl.textContent = err.msg;
+          f.errorEl.style.display = 'block';
+          if (f.input) f.input.classList.add('invalid');
+          if (f.wrap) f.wrap.classList.add('invalid');
+          return;
+        }
+        var dot = err.name.indexOf('.');
+        if (dot !== -1) {
+          var top = err.name.slice(0, dot);
+          fields.forEach(function (fld) {
+            if (fld.name === top && fld.nested) {
+              (nestedGroups[top] = nestedGroups[top] || []).push({ name: err.name.slice(dot + 1), msg: err.msg });
+            }
+          });
+        }
+      });
+      Object.keys(nestedGroups).forEach(function (top) {
+        fields.forEach(function (fld) { if (fld.name === top && fld.nested) fld.sub._paint(nestedGroups[top]); });
       });
     }
 
     // Collect values + per-field errors without throwing.
+    // Nested errors carry dotted paths (e.g. "address.city").
     function collect() {
       var out = {};
       var errors = [];
       fields.forEach(function (f) {
+        if (f.nested) {
+          var sub = f.sub._collect();
+          if (sub.errors.length) {
+            sub.errors.forEach(function (e) {
+              errors.push({ name: f.name + '.' + e.name, msg: e.msg });
+            });
+          } else if (Object.keys(sub.values).length) {
+            out[f.name] = sub.values;
+          } else if (f.required) {
+            errors.push({ name: f.name, msg: 'Required — fill in ' + f.name + '.' });
+          }
+          return;
+        }
         var v;
         if (f.type === 'boolean') {
           v = f.input.checked;
@@ -1024,13 +1307,15 @@
       fields.forEach(function (f) {
         var v = obj[f.name];
         if (v === undefined) return;
+        if (f.nested) { if (v && typeof v === 'object') f.sub.setValues(v); return; }
         if (f.type === 'boolean') f.input.checked = !!v;
         else if (f.type === 'array' || f.type === 'object') f.input.value = JSON.stringify(v);
         else f.input.value = String(v);
       });
     }
 
-    return { getValues: getValues, setValues: setValues, validate: validate };
+    return { getValues: getValues, setValues: setValues, validate: validate,
+      _collect: collect, _paint: paintErrors, _clearHints: clearHints };
   }
 
   /* ------------------------------------------------------------------ */
@@ -1180,8 +1465,12 @@
     detail.style.display = 'block';
     $('#tool-detail-name').textContent = tool.name;
     $('#tool-detail-desc').textContent = tool.description || 'No description.';
-    var schema = tool.inputSchema || { type: 'object', properties: {} };
-    $('#tool-schema').innerHTML = highlightJson(schema).html;
+    var schema = tool.inputSchema; // may be undefined — buildForm explains that
+    // Show the RESOLVED schema (what the form understood), not the raw one.
+    var resolved = schema ? deepResolveSchema(schema, schema, []) : null;
+    $('#tool-schema').innerHTML = resolved
+      ? highlightJson(resolved).html
+      : '<span class="muted">No schema provided by the server.</span>';
     state.toolRawMode = false;
     $('#tool-form-wrap').style.display = 'block';
     $('#tool-json-wrap').style.display = 'none';
@@ -2330,6 +2619,8 @@
       highlightJson: highlightJson,
       textBlock: textBlock,
       buildForm: buildForm,
+      deepResolveSchema: deepResolveSchema,
+      resolveNode: resolveNode,
       buildCurl: buildCurl,
       renderJsonTree: renderJsonTree,
       loadHistory: loadHistory,

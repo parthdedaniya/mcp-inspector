@@ -387,6 +387,11 @@
   .field-check { display: flex; align-items: center; gap: 10px; }
   .field-check input { width: 22px; height: 22px; accent-color: var(--accent); }
   .field-check label { margin-bottom: 0; }
+  .nested-fieldset { border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin: 0 0 12px; }
+  .nested-fieldset legend { font-size: 14px; font-weight: 700; padding: 0 6px; }
+  .nested-fieldset legend .req { color: var(--red); }
+  .nested-fieldset.invalid { border-color: rgba(255, 112, 112, 0.6); }
+  .nested-body .field:last-child { margin-bottom: 0; }
   details.schema { margin: 10px 0; }
   details.schema summary { color: var(--muted); font-size: 13px; cursor: pointer; padding: 6px 0; }
   .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }

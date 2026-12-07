@@ -16,7 +16,7 @@
 
   /* DEPLOYED PROXY — set this to the Render proxy URL when it exists.
      (One line: change only the value between the quotes.) */
-  var DEFAULT_PROXY_URL = '';
+  var DEFAULT_PROXY_URL = 'https://mcp-inspector-proxy.onrender.com';
 
   var PROXY_KEY = 'mcp-inspector-proxy-url';
   var TOKEN_KEY = 'mcp-inspector-access-token';

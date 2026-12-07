@@ -719,8 +719,14 @@
   }
 
   // A fetch() implementation: global fetch in browser / Node 18+.
+  // Bound to the global object: bare `fetch` is a brand-checked method of
+  // Window in browsers, so calling it as `transport.fetchFn(url)` (this =
+  // the transport) throws "Illegal invocation" before any request is made.
+  // Binding once here fixes every call site (both transports + McpOAuth).
   function defaultFetch() {
-    if (typeof fetch !== 'undefined') return fetch;
+    if (typeof fetch !== 'undefined') {
+      return fetch.bind((typeof globalThis !== 'undefined') ? globalThis : root);
+    }
     throw McpError('No fetch() available in this environment', 'PROTOCOL');
   }
 

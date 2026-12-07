@@ -14,6 +14,13 @@
   var RECENTS_KEY = 'mcp-inspector-recent';
   var MAX_RECENTS = 8;
 
+  /* DEPLOYED PROXY — set this to the Render proxy URL when it exists.
+     (One line: change only the value between the quotes.) */
+  var DEFAULT_PROXY_URL = '';
+
+  var PROXY_KEY = 'mcp-inspector-proxy-url';
+  var TOKEN_KEY = 'mcp-inspector-access-token';
+
   var state = {
     client: null,
     connecting: false,
@@ -75,6 +82,108 @@
     t.classList.add('show');
     clearTimeout(t._timer);
     t._timer = setTimeout(function () { t.classList.remove('show'); }, 2600);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Proxy URL + access token (localStorage)                             */
+  /* ------------------------------------------------------------------ */
+
+  function loadStored(key) {
+    try { return localStorage.getItem(key) || ''; } catch (e) { return ''; }
+  }
+  function saveStored(key, value) {
+    try {
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+    } catch (e) { /* ignore */ }
+  }
+  function currentProxyUrl() {
+    var el = $('#proxy-input');
+    return el ? el.value.trim() : '';
+  }
+  function currentManualToken() {
+    var el = $('#token-input');
+    return el ? el.value.trim() : '';
+  }
+  function hostOf(url) {
+    try { return new URL(url).hostname; } catch (e) { return url; }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Auth state (OAuth sign-in / manual token)                           */
+  /* ------------------------------------------------------------------ */
+
+  function oauth() { return window._mcpOAuth || null; }
+
+  // Headers function for transports: re-reads the token on every request,
+  // so a token refreshed after a 401 is used on the retry. A pasted
+  // manual token wins over a stored OAuth token.
+  function authHeadersFor(serverUrl) {
+    return function () {
+      var t = currentManualToken() || (oauth() && oauth().getAccessToken(serverUrl));
+      return t ? { Authorization: 'Bearer ' + t } : {};
+    };
+  }
+
+  function renderAuthState(serverUrl) {
+    var row = $('#auth-row');
+    var text = $('#auth-state-text');
+    var o = oauth();
+    var stored = o && serverUrl ? o.getStoredToken(serverUrl) : null;
+    if (stored) {
+      text.textContent = 'Signed in to ' + hostOf(serverUrl);
+      row.style.display = 'flex';
+    } else if (currentManualToken()) {
+      text.textContent = 'Access token set';
+      row.style.display = 'flex';
+    } else {
+      row.style.display = 'none';
+    }
+  }
+
+  function signOutCurrent() {
+    var url = $('#url-input').value.trim();
+    var o = oauth();
+    if (o && url) o.signOut(url);
+    $('#token-input').value = '';
+    saveStored(TOKEN_KEY, '');
+    renderAuthState(url);
+    toast('Signed out');
+  }
+
+  // Start the OAuth redirect flow for a server. Resolves to 'signin'
+  // (redirect started — the page is about to navigate away) or 'fail'
+  // (the server cannot be signed into this way).
+  function startSignInFlow(serverUrl, proxyUrl) {
+    var o = oauth();
+    if (!o) return Promise.resolve('fail');
+    toast('Signing you in via the server\u2019s login\u2026');
+    return o.startSignIn(serverUrl, proxyUrl).then(function () {
+      return 'signin';
+    }).catch(function () {
+      return 'fail';
+    });
+  }
+
+  function makeAuthHandler(serverUrl, proxyUrl, manualToken) {
+    return {
+      handleUnauthorized: function () {
+        // A pasted token is the fallback: use it, never start a redirect.
+        if (manualToken) return Promise.resolve('fail');
+        var o = oauth();
+        if (!o) return Promise.resolve('fail');
+        var stored = o.getStoredToken(serverUrl);
+        if (stored && stored.refresh_token) {
+          return o.refreshAccessToken(serverUrl, proxyUrl).then(function () {
+            return 'retry';
+          }).catch(function () {
+            o.clearTokens(serverUrl);
+            return startSignInFlow(serverUrl, proxyUrl);
+          });
+        }
+        return startSignInFlow(serverUrl, proxyUrl);
+      }
+    };
   }
 
   /* ------------------------------------------------------------------ */
@@ -600,10 +709,10 @@
   /* Connect / disconnect                                                */
   /* ------------------------------------------------------------------ */
 
-  function makeTransport(kind, url) {
+  function makeTransport(kind, url, headersFn) {
     if (kind === 'demo') return new MCP.DemoTransport();
-    if (kind === 'sse') return new MCP.SseTransport(url);
-    return new MCP.StreamableHttpTransport(url);
+    if (kind === 'sse') return new MCP.SseTransport(url, { headers: headersFn });
+    return new MCP.StreamableHttpTransport(url, { headers: headersFn });
   }
 
   function connectWith(kind, url) {
@@ -614,11 +723,20 @@
       try { new URL(url); } catch (e) { toast('That URL does not look valid.'); return; }
     }
 
+    var proxyUrl = kind === 'demo' ? '' : currentProxyUrl();
+    var manualToken = kind === 'demo' ? '' : currentManualToken();
+    if (kind !== 'demo') { saveStored(PROXY_KEY, proxyUrl); saveStored(TOKEN_KEY, manualToken); }
+    // Route every request through the proxy when one is set: the browser
+    // only ever talks to the proxy, the proxy talks to the server.
+    var effectiveUrl = (kind === 'demo' || !proxyUrl) ? url : MCP.buildProxyUrl(proxyUrl, url);
+    var headersFn = kind === 'demo' ? undefined : authHeadersFor(url);
+    var authHandler = kind === 'demo' ? null : makeAuthHandler(url, proxyUrl, manualToken);
+
     setConnecting(true);
     state.logEntries = [];
     renderLog();
 
-    var client = new MCP.McpClient({ onLog: onLog });
+    var client = new MCP.McpClient({ onLog: onLog, authHandler: authHandler });
     var label = kind === 'demo' ? 'Demo server' : url;
 
     function finishOk(info) {
@@ -631,46 +749,73 @@
       setConnecting(false);
       if (kind !== 'demo') saveRecent(url, kind);
       renderRecents();
+      renderAuthState(url);
       toast('Connected to ' + ((info.serverInfo && info.serverInfo.name) || label));
     }
 
     function finishErr(e) {
       setConnecting(false);
       setStatus('disconnected', 'Disconnected');
-      showConnectError(e);
+      renderAuthState(url);
+      if (e && e.code === 'AUTH_REDIRECT') {
+        // The OAuth redirect is starting; no error box — the page is
+        // about to navigate to the server's login.
+        toast('Signing you in via the server\u2019s login\u2026');
+        return;
+      }
+      showConnectError(e, manualToken);
     }
 
-    if (kind === 'auto') {
-      // Try Streamable HTTP first; fall back to legacy SSE on 404/405.
-      client.connect(makeTransport('streamable', url)).then(finishOk, function (e) {
-        var status = e && e.detail ? String(e.detail).slice(0, 200) : '';
-        var is404 = e && e.code === 'HTTP' && /404|405/.test(e.message);
-        if (is404) {
-          var client2 = new MCP.McpClient({ onLog: onLog });
-          client2.connect(makeTransport('sse', url)).then(function (info) {
-            state.client = client2;
-            renderServerInfo(info);
-            renderTools(''); renderResources(''); renderPrompts('');
-            setStatus('connected', 'Connected (SSE) · ' + ((info.serverInfo && info.serverInfo.name) || url));
-            setConnecting(false);
-            saveRecent(url, 'auto');
-            renderRecents();
-            toast('Connected via legacy SSE transport');
-          }, finishErr);
-        } else {
-          finishErr(e);
-        }
-      });
-      return;
+    function beginConnect() {
+      if (kind === 'auto') {
+        // Try Streamable HTTP first; fall back to legacy SSE on 404/405.
+        client.connect(makeTransport('streamable', effectiveUrl, headersFn)).then(finishOk, function (e) {
+          var is404 = e && e.code === 'HTTP' && /404|405/.test(e.message);
+          if (is404) {
+            var client2 = new MCP.McpClient({ onLog: onLog, authHandler: authHandler });
+            client2.connect(makeTransport('sse', effectiveUrl, headersFn)).then(function (info) {
+              state.client = client2;
+              renderServerInfo(info);
+              renderTools(''); renderResources(''); renderPrompts('');
+              setStatus('connected', 'Connected (SSE) · ' + ((info.serverInfo && info.serverInfo.name) || url));
+              setConnecting(false);
+              saveRecent(url, 'auto');
+              renderRecents();
+              renderAuthState(url);
+              toast('Connected via legacy SSE transport');
+            }, finishErr);
+          } else {
+            finishErr(e);
+          }
+        });
+        return;
+      }
+
+      client.connect(makeTransport(kind, effectiveUrl, headersFn)).then(finishOk, finishErr);
     }
 
-    client.connect(makeTransport(kind, url)).then(finishOk, finishErr);
+    // A stored token that already expired: refresh it now so the first
+    // request does not have to fail first. Best-effort — a failure just
+    // falls through to the 401 path inside the client.
+    var o = oauth();
+    if (kind !== 'demo' && o && o.isTokenExpired(url)) {
+      var stored = o.getStoredToken(url);
+      if (stored && stored.refresh_token) {
+        o.refreshAccessToken(url, proxyUrl).then(beginConnect, beginConnect);
+        return;
+      }
+    }
+    beginConnect();
   }
 
-  function showConnectError(e) {
+  function showConnectError(e, manualToken) {
     var box = $('#connect-error');
     box.style.display = 'block';
-    box.innerHTML = '<strong>Could not connect.</strong><br>' + escapeHtml(MCP.explainError(e));
+    var text = MCP.explainError(e);
+    if (e && e.code === 'HTTP' && e.status === 401 && manualToken) {
+      text = 'That access token was rejected (401) — check it, or clear it and tap Connect to sign in.';
+    }
+    box.innerHTML = '<strong>Could not connect.</strong><br>' + escapeHtml(text);
     if (e && e.code === 'RPC' && e.detail) {
       box.innerHTML += '<br><span class="muted">Server said: ' + escapeHtml(JSON.stringify(e.detail)) + '</span>';
     }
@@ -705,8 +850,23 @@
   /* ------------------------------------------------------------------ */
 
   function init() {
+    // OAuth: tokens in localStorage, the pending flow in sessionStorage,
+    // redirect back to this page.
+    window._mcpOAuth = new MCP.McpOAuth({
+      storage: localStorage,
+      sessionStorage: sessionStorage,
+      redirectUri: window.location.origin + window.location.pathname,
+      onRedirect: function (url) { window.location.href = url; }
+    });
+
+    // Prefill Proxy URL (stored value, else the deployed default) and
+    // Access token from localStorage.
+    $('#proxy-input').value = loadStored(PROXY_KEY) || DEFAULT_PROXY_URL;
+    $('#token-input').value = loadStored(TOKEN_KEY);
+
     setStatus('disconnected', 'Disconnected');
     renderRecents();
+    renderAuthState($('#url-input').value.trim());
 
     $('#btn-connect').addEventListener('click', function () {
       if (state.client && state.client.connected) { disconnect(); return; }
@@ -724,6 +884,34 @@
     });
     $('#url-input').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') $('#btn-connect').click();
+    });
+    $('#url-input').addEventListener('input', function () {
+      renderAuthState(this.value.trim());
+    });
+    $('#proxy-input').addEventListener('input', function () {
+      saveStored(PROXY_KEY, this.value.trim());
+    });
+    $('#token-input').addEventListener('input', function () {
+      saveStored(TOKEN_KEY, this.value.trim());
+      renderAuthState($('#url-input').value.trim());
+    });
+    $('#btn-sign-out').addEventListener('click', signOutCurrent);
+
+    // OAuth callback: if the authorization server just redirected back
+    // with ?code=...&state=..., exchange the code for tokens, strip the
+    // query params, and auto-connect with the new token.
+    window._mcpOAuth.handleCallback(window.location.search).then(function (res) {
+      if (!res) return;
+      $('#url-input').value = res.serverUrl;
+      if (res.proxyUrl) {
+        $('#proxy-input').value = res.proxyUrl;
+        saveStored(PROXY_KEY, res.proxyUrl);
+      }
+      renderAuthState(res.serverUrl);
+      toast('Signed in — connecting…');
+      connectWith('auto', res.serverUrl);
+    }).catch(function (e) {
+      toast('Sign-in failed: ' + (e && e.message ? e.message : e));
     });
 
     $$('.tab-btn').forEach(function (b) {

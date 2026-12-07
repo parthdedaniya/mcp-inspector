@@ -43,7 +43,9 @@
 
   // Error type with a machine-readable code so the UI can explain it plainly.
   // codes: NETWORK (fetch failed — usually CORS in a browser), HTTP, RPC,
-  // TIMEOUT, PROTOCOL.
+  // TIMEOUT, PROTOCOL, AUTH_REDIRECT (an OAuth sign-in redirect is starting).
+  // HTTP errors also carry .status and .wwwAuthenticate (the 401 challenge)
+  // when the transport captured them.
   function McpError(message, code, detail) {
     var e = new Error(message);
     e.name = 'McpError';
@@ -56,6 +58,100 @@
   function defaultFetch() {
     if (typeof fetch !== 'undefined') return fetch;
     throw McpError('No fetch() available in this environment', 'PROTOCOL');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Base64url + PKCE helpers (OAuth, RFC 7636)                         */
+  /* ------------------------------------------------------------------ */
+
+  // bytes (Uint8Array) -> unpadded base64url string. Prefers Buffer
+  // (Node); falls back to btoa (browser).
+  function base64urlEncode(bytes) {
+    var b64;
+    if (typeof Buffer !== 'undefined') {
+      b64 = Buffer.from(bytes).toString('base64');
+    } else {
+      var bin = '';
+      for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      b64 = btoa(bin);
+    }
+    return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  // Cryptographically random string of unreserved chars, `length` chars.
+  function randomTokenString(length) {
+    var bytes = new Uint8Array(Math.ceil((length * 3) / 4));
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(bytes);
+    } else {
+      // No WebCrypto (very old environment): not for production use, but
+      // keeps the flow working instead of failing outright.
+      for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return base64urlEncode(bytes).slice(0, length);
+  }
+
+  // S256 code challenge for a verifier: base64url(SHA-256(ascii(verifier))).
+  // Requires crypto.subtle (secure context in browsers, always in Node).
+  function pkceChallenge(verifier) {
+    if (typeof crypto === 'undefined' || !crypto.subtle) {
+      return Promise.reject(McpError(
+        'PKCE needs a secure context (crypto.subtle is unavailable)', 'PROTOCOL'));
+    }
+    var data = new TextEncoder().encode(verifier);
+    return crypto.subtle.digest('SHA-256', data).then(function (hash) {
+      return base64urlEncode(new Uint8Array(hash));
+    });
+  }
+
+  // A fresh PKCE pair: { verifier (43-128 chars), challenge (S256) }.
+  function createPkcePair() {
+    var verifier = randomTokenString(64);
+    return pkceChallenge(verifier).then(function (challenge) {
+      return { verifier: verifier, challenge: challenge };
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Proxy + OAuth discovery URL helpers                               */
+  /* ------------------------------------------------------------------ */
+
+  // Route a target URL through the proxy: <proxy>/mcp?url=<encoded target>.
+  // The proxy forwards the request to the target and the reply back.
+  function buildProxyUrl(proxyBase, targetUrl) {
+    var base = String(proxyBase || '').replace(/\/+$/, '');
+    return base + '/mcp?url=' + encodeURIComponent(targetUrl);
+  }
+
+  // RFC 9728: protected-resource metadata lives at
+  // <origin>/.well-known/oauth-protected-resource<path>.
+  // https://host/mcp -> https://host/.well-known/oauth-protected-resource/mcp
+  function protectedResourceMetadataUrl(resourceUrl) {
+    var u = new URL(resourceUrl);
+    var p = u.pathname.replace(/\/$/, '');
+    return u.origin + '/.well-known/oauth-protected-resource' + p;
+  }
+
+  // RFC 8414: authorization-server metadata lives at
+  // <origin>/.well-known/oauth-authorization-server<path>.
+  function authServerMetadataUrl(issuerUrl) {
+    var u = new URL(issuerUrl);
+    var p = u.pathname.replace(/\/$/, '');
+    return u.origin + '/.well-known/oauth-authorization-server' + p;
+  }
+
+  // Authorization endpoint URL for the code flow (response_type=code,
+  // PKCE S256, resource = the MCP server URL).
+  function buildAuthorizeUrl(asMeta, opts) {
+    var u = new URL(asMeta.authorization_endpoint);
+    u.searchParams.set('response_type', 'code');
+    u.searchParams.set('client_id', opts.clientId);
+    u.searchParams.set('redirect_uri', opts.redirectUri);
+    u.searchParams.set('code_challenge', opts.challenge);
+    u.searchParams.set('code_challenge_method', 'S256');
+    u.searchParams.set('resource', opts.resource);
+    u.searchParams.set('state', opts.state);
+    return u.toString();
   }
 
   /* ------------------------------------------------------------------ */
@@ -139,7 +235,10 @@
       Accept: 'application/json, text/event-stream'
     };
     if (self.sessionId) headers['Mcp-Session-Id'] = self.sessionId;
-    for (var k in self.extraHeaders) headers[k] = self.extraHeaders[k];
+    // extraHeaders may be an object or a function returning one (so a
+    // Bearer token refreshed after a 401 is picked up on the retry).
+    var extra = (typeof self.extraHeaders === 'function') ? self.extraHeaders() : self.extraHeaders;
+    for (var k in extra) headers[k] = extra[k];
 
     var fetchP;
     try {
@@ -163,13 +262,25 @@
       if (res.status === 202) return null; // accepted, no body (notification)
 
       if (!res.ok) {
+        // Capture the status + WWW-Authenticate challenge: a 401 with a
+        // Bearer challenge is what starts the OAuth sign-in flow.
+        var wwwAuth = null;
+        if (res.headers && typeof res.headers.get === 'function') {
+          wwwAuth = res.headers.get('www-authenticate');
+        }
         var msg = 'HTTP ' + res.status + ' ' + (res.statusText || '');
         return res.text().then(function (body) {
           var detail = body ? body.slice(0, 500) : '';
-          throw McpError(msg, 'HTTP', detail);
+          var e = McpError(msg, 'HTTP', detail);
+          e.status = res.status;
+          e.wwwAuthenticate = wwwAuth;
+          throw e;
         }).catch(function (e) {
           if (e instanceof Error && e.name === 'McpError') throw e;
-          throw McpError(msg, 'HTTP');
+          var e2 = McpError(msg, 'HTTP');
+          e2.status = res.status;
+          e2.wwwAuthenticate = wwwAuth;
+          throw e2;
         });
       }
 
@@ -211,6 +322,7 @@
     opts = opts || {};
     this.url = url;
     this.fetchFn = opts.fetchFn || defaultFetch();
+    this.extraHeaders = opts.headers || {};
     this.endpoint = null;      // resolved POST URL from the `endpoint` event
     this.endpointPromise = null;
     this.pending = {};         // id -> {resolve, reject}
@@ -221,6 +333,23 @@
   }
 
   SseTransport.prototype.getSessionId = function () { return null; };
+
+  // extraHeaders may be an object or a function returning one (so a Bearer
+  // token refreshed after a 401 is picked up on the retry).
+  SseTransport.prototype._extraHeaders = function () {
+    return (typeof this.extraHeaders === 'function') ? this.extraHeaders() : this.extraHeaders;
+  };
+
+  SseTransport.prototype._authError = function (res, msg) {
+    var wwwAuth = null;
+    if (res.headers && typeof res.headers.get === 'function') {
+      wwwAuth = res.headers.get('www-authenticate');
+    }
+    var e = McpError(msg, 'HTTP');
+    e.status = res.status;
+    e.wwwAuthenticate = wwwAuth;
+    return e;
+  };
 
   SseTransport.prototype.close = function () {
     this._closed = true;
@@ -240,13 +369,13 @@
       try {
         fetchP = self.fetchFn(self.url, {
           method: 'GET',
-          headers: { Accept: 'text/event-stream' }
+          headers: Object.assign({ Accept: 'text/event-stream' }, self._extraHeaders())
         });
       } catch (e) {
         return Promise.reject(McpError('Network request failed: ' + e.message, 'NETWORK'));
       }
       return fetchP.then(function (res) {
-        if (!res.ok) throw McpError('HTTP ' + res.status + ' ' + (res.statusText || ''), 'HTTP');
+        if (!res.ok) throw self._authError(res, 'HTTP ' + res.status + ' ' + (res.statusText || ''));
         var parser = new SseParser();
         var reader = res.body.getReader();
         self._reader = reader;
@@ -313,7 +442,10 @@
         var errResp = { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } };
         self.fetchFn(self.endpoint, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+          headers: Object.assign(
+            { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+            self._extraHeaders()
+          ),
           body: JSON.stringify(errResp)
         }).catch(function () { /* ignore */ });
       }
@@ -331,7 +463,10 @@
         // Notification: fire-and-forget POST.
         return self.fetchFn(self.endpoint, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+          headers: Object.assign(
+            { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+            self._extraHeaders()
+          ),
           body: JSON.stringify(request)
         }).then(function () { return null; });
       }
@@ -340,12 +475,15 @@
       });
       return self.fetchFn(self.endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        headers: Object.assign(
+          { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+          self._extraHeaders()
+        ),
         body: JSON.stringify(request)
       }).then(function (res) {
         if (!res.ok) {
           delete self.pending[request.id];
-          throw McpError('HTTP ' + res.status + ' ' + (res.statusText || ''), 'HTTP');
+          throw self._authError(res, 'HTTP ' + res.status + ' ' + (res.statusText || ''));
         }
         return p;
       }).catch(function (e) {
@@ -561,6 +699,310 @@
   };
 
   /* ------------------------------------------------------------------ */
+  /* OAuth 2.0 for MCP servers (RFC 9728 + RFC 8414 + RFC 7591 + PKCE) */
+  /* ------------------------------------------------------------------ */
+
+  // Storage helpers: a localStorage-like object, or an in-memory map when
+  // none is given (tests). All access is guarded — storage may throw.
+  function memStore() {
+    var data = {};
+    return {
+      getItem: function (k) { return k in data ? data[k] : null; },
+      setItem: function (k, v) { data[k] = String(v); },
+      removeItem: function (k) { delete data[k]; }
+    };
+  }
+  function storeGet(store, key) {
+    try { return store.getItem(key); } catch (e) { return null; }
+  }
+  function storeSet(store, key, value) {
+    try { store.setItem(key, value); } catch (e) { /* ignore */ }
+  }
+  function storeRemove(store, key) {
+    try { store.removeItem(key); } catch (e) { /* ignore */ }
+  }
+  function storeJson(store, key) {
+    try { return JSON.parse(storeGet(store, key) || '{}'); } catch (e) { return {}; }
+  }
+
+  // Full authorization-code flow with PKCE for an MCP server that answers
+  // 401 + WWW-Authenticate: Bearer.
+  //
+  //   const oauth = new McpOAuth({
+  //     fetchFn,                       // default: global fetch
+  //     storage,                       // localStorage-like (tokens, clients)
+  //     sessionStorage,                // sessionStorage-like (pending flow)
+  //     redirectUri,                   // this page, origin + pathname
+  //     onRedirect: (url) => { window.location.href = url; }
+  //   });
+  //   await oauth.startSignIn(serverUrl, proxyUrl);   // redirects away
+  //   const done = await oauth.handleCallback(location.search);
+  //   // done = { serverUrl, proxyUrl, accessToken } or null
+  //
+  // Tokens are stored per server URL in localStorage; registered client_ids
+  // per authorization server. The pending flow (state, verifier) lives in
+  // sessionStorage so a page reload mid-flow does not lose it.
+  function McpOAuth(opts) {
+    opts = opts || {};
+    // fetchFn is resolved lazily (defaultFetch at call time), so merely
+    // constructing the flow never throws in an environment without fetch
+    // (e.g. jsdom) — only an actual OAuth attempt needs fetch.
+    this.fetchFn = opts.fetchFn || null;
+    this.storage = opts.storage || memStore();
+    this.sessionStore = opts.sessionStorage || memStore();
+    this.redirectUri = opts.redirectUri || '';
+    this.onRedirect = opts.onRedirect || null;
+    this._tokensKey = 'mcp-inspector-oauth-tokens';
+    this._clientsKey = 'mcp-inspector-oauth-clients';
+    this._pendingKey = 'mcp-inspector-oauth-pending';
+  }
+
+  McpOAuth.prototype._getFetch = function () {
+    return this.fetchFn || defaultFetch();
+  };
+
+  // Route a fetch through the proxy when one is set, else fetch directly.
+  McpOAuth.prototype._fetchUrl = function (url, proxyUrl, init) {
+    var target = proxyUrl ? buildProxyUrl(proxyUrl, url) : url;
+    return this._getFetch()(target, init);
+  };
+
+  // GET a JSON document (discovery / metadata). Throws McpError HTTP.
+  McpOAuth.prototype._fetchJson = function (url, proxyUrl) {
+    var self = this;
+    return self._fetchUrl(url, proxyUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' }
+    }).then(function (res) {
+      if (!res.ok) {
+        var e = McpError('HTTP ' + res.status + ' fetching ' + url, 'HTTP');
+        e.status = res.status;
+        throw e;
+      }
+      return res.json();
+    });
+  };
+
+  // POST a form-encoded body (token exchange / refresh). Returns parsed JSON.
+  McpOAuth.prototype._postForm = function (url, proxyUrl, params) {
+    var self = this;
+    var body = new URLSearchParams();
+    for (var k in params) body.set(k, params[k]);
+    return self._fetchUrl(url, proxyUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json'
+      },
+      body: body.toString()
+    }).then(function (res) {
+      if (!res.ok) {
+        return res.text().then(function (text) {
+          var e = McpError('HTTP ' + res.status + ' ' + (text || '').slice(0, 200), 'HTTP');
+          e.status = res.status;
+          throw e;
+        });
+      }
+      return res.json();
+    });
+  };
+
+  // Step 1: protected-resource metadata -> authorization server(s).
+  McpOAuth.prototype.discover = function (serverUrl, proxyUrl) {
+    return this._fetchJson(protectedResourceMetadataUrl(serverUrl), proxyUrl);
+  };
+
+  // Step 2: authorization-server metadata for an issuer URL.
+  McpOAuth.prototype.getAuthServerMetadata = function (issuerUrl, proxyUrl) {
+    return this._fetchJson(authServerMetadataUrl(issuerUrl), proxyUrl);
+  };
+
+  // Step 3: dynamic client registration (RFC 7591, public client, no
+  // secret). The client_id is cached per authorization server.
+  McpOAuth.prototype.registerClient = function (asMeta, proxyUrl) {
+    var self = this;
+    var issuer = asMeta.issuer || asMeta.authorization_endpoint;
+    var clients = storeJson(self.storage, self._clientsKey);
+    if (clients[issuer] && clients[issuer].client_id) {
+      return Promise.resolve(clients[issuer].client_id);
+    }
+    var body = {
+      client_name: 'MCP Inspector',
+      redirect_uris: [self.redirectUri],
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none'
+    };
+    return self._fetchUrl(asMeta.registration_endpoint, proxyUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body)
+    }).then(function (res) {
+      if (!res.ok) {
+        var e = McpError('Client registration failed: HTTP ' + res.status, 'HTTP');
+        e.status = res.status;
+        throw e;
+      }
+      return res.json();
+    }).then(function (data) {
+      if (!data.client_id) throw McpError('Registration gave no client_id', 'PROTOCOL');
+      clients[issuer] = { client_id: data.client_id };
+      storeSet(self.storage, self._clientsKey, JSON.stringify(clients));
+      return data.client_id;
+    });
+  };
+
+  // Steps 1-4: discover -> metadata -> register -> PKCE -> authorize URL.
+  // Stores the pending flow in sessionStorage, then redirects the browser
+  // (via onRedirect). Resolves with the authorize URL.
+  McpOAuth.prototype.startSignIn = function (serverUrl, proxyUrl) {
+    var self = this;
+    return self.discover(serverUrl, proxyUrl).then(function (prm) {
+      var asUrl = prm && prm.authorization_servers && prm.authorization_servers[0];
+      if (!asUrl) {
+        throw McpError('Server needs sign-in but named no authorization server', 'PROTOCOL');
+      }
+      return self.getAuthServerMetadata(asUrl, proxyUrl);
+    }).then(function (asMeta) {
+      if (!asMeta.authorization_endpoint || !asMeta.token_endpoint || !asMeta.registration_endpoint) {
+        throw McpError('Authorization server metadata is incomplete', 'PROTOCOL');
+      }
+      return self.registerClient(asMeta, proxyUrl).then(function (clientId) {
+        return { asMeta: asMeta, clientId: clientId };
+      });
+    }).then(function (ctx) {
+      return createPkcePair().then(function (pkce) {
+        var state = randomTokenString(32);
+        var authorizeUrl = buildAuthorizeUrl(ctx.asMeta, {
+          clientId: ctx.clientId,
+          redirectUri: self.redirectUri,
+          challenge: pkce.challenge,
+          resource: serverUrl,
+          state: state
+        });
+        storeSet(self.sessionStore, self._pendingKey, JSON.stringify({
+          state: state,
+          verifier: pkce.verifier,
+          serverUrl: serverUrl,
+          proxyUrl: proxyUrl || '',
+          clientId: ctx.clientId,
+          tokenEndpoint: ctx.asMeta.token_endpoint,
+          redirectUri: self.redirectUri
+        }));
+        if (self.onRedirect) self.onRedirect(authorizeUrl);
+        return authorizeUrl;
+      });
+    });
+  };
+
+  // Step 5: after the authorization server redirects back with
+  // ?code=...&state=..., exchange the code for tokens, store them, strip
+  // the query params from the URL, and return { serverUrl, proxyUrl,
+  // accessToken }. Returns null when this is not our callback.
+  McpOAuth.prototype.handleCallback = function (search) {
+    var self = this;
+    var params;
+    try { params = new URLSearchParams(search || ''); } catch (e) { return Promise.resolve(null); }
+    var code = params.get('code');
+    var state = params.get('state');
+    if (!code || !state) return Promise.resolve(null);
+    var pending;
+    try { pending = JSON.parse(storeGet(self.sessionStore, self._pendingKey) || 'null'); } catch (e) { pending = null; }
+    if (!pending || pending.state !== state) return Promise.resolve(null);
+    return self._postForm(pending.tokenEndpoint, pending.proxyUrl, {
+      grant_type: 'authorization_code',
+      code: code,
+      redirect_uri: pending.redirectUri,
+      code_verifier: pending.verifier,
+      client_id: pending.clientId
+    }).then(function (tok) {
+      if (!tok.access_token) throw McpError('Token exchange gave no access_token', 'PROTOCOL');
+      self._saveToken(pending.serverUrl, tok, {
+        clientId: pending.clientId,
+        tokenEndpoint: pending.tokenEndpoint
+      });
+      storeRemove(self.sessionStore, self._pendingKey);
+      if (typeof history !== 'undefined' && history.replaceState) {
+        try { history.replaceState(null, '', pending.redirectUri); } catch (e) { /* ignore */ }
+      }
+      return {
+        serverUrl: pending.serverUrl,
+        proxyUrl: pending.proxyUrl,
+        accessToken: tok.access_token
+      };
+    });
+  };
+
+  // Step 6: refresh an expired access token (once per 401), then the
+  // caller retries the failed request. Returns the new access token.
+  McpOAuth.prototype.refreshAccessToken = function (serverUrl, proxyUrl) {
+    var self = this;
+    var stored = self.getStoredToken(serverUrl);
+    if (!stored || !stored.refresh_token) {
+      return Promise.reject(McpError('No refresh token stored for this server', 'PROTOCOL'));
+    }
+    if (!stored.token_endpoint || !stored.client_id) {
+      return Promise.reject(McpError('Stored token has no endpoint to refresh against', 'PROTOCOL'));
+    }
+    return self._postForm(stored.token_endpoint, proxyUrl || '', {
+      grant_type: 'refresh_token',
+      refresh_token: stored.refresh_token,
+      client_id: stored.client_id
+    }).then(function (tok) {
+      if (!tok.access_token) throw McpError('Refresh gave no access_token', 'PROTOCOL');
+      self._saveToken(serverUrl, tok, {
+        clientId: stored.client_id,
+        tokenEndpoint: stored.token_endpoint,
+        keepRefreshToken: stored.refresh_token
+      });
+      return tok.access_token;
+    });
+  };
+
+  McpOAuth.prototype._saveToken = function (serverUrl, tok, extra) {
+    extra = extra || {};
+    var tokens = storeJson(this.storage, this._tokensKey);
+    tokens[serverUrl] = {
+      access_token: tok.access_token,
+      refresh_token: tok.refresh_token || extra.keepRefreshToken || null,
+      token_type: tok.token_type || 'Bearer',
+      expires_at: tok.expires_in ? Date.now() + tok.expires_in * 1000 : null,
+      client_id: extra.clientId || null,
+      token_endpoint: extra.tokenEndpoint || null
+    };
+    storeSet(this.storage, this._tokensKey, JSON.stringify(tokens));
+  };
+
+  McpOAuth.prototype.getStoredToken = function (serverUrl) {
+    var tokens = storeJson(this.storage, this._tokensKey);
+    return tokens[serverUrl] || null;
+  };
+
+  // The access token for a server, or null. (Expiry is left to the 401
+  // path: a stale token gets a 401, which refreshes it and retries.)
+  McpOAuth.prototype.getAccessToken = function (serverUrl) {
+    var t = this.getStoredToken(serverUrl);
+    return t && t.access_token ? t.access_token : null;
+  };
+
+  McpOAuth.prototype.isTokenExpired = function (serverUrl) {
+    var t = this.getStoredToken(serverUrl);
+    if (!t || !t.expires_at) return false;
+    return Date.now() >= t.expires_at - 30000; // 30s clock skew
+  };
+
+  McpOAuth.prototype.clearTokens = function (serverUrl) {
+    var tokens = storeJson(this.storage, this._tokensKey);
+    delete tokens[serverUrl];
+    storeSet(this.storage, this._tokensKey, JSON.stringify(tokens));
+  };
+
+  McpOAuth.prototype.signOut = function (serverUrl) {
+    this.clearTokens(serverUrl);
+    storeRemove(this.sessionStore, this._pendingKey);
+  };
+
+  /* ------------------------------------------------------------------ */
   /* McpClient                                                           */
   /* ------------------------------------------------------------------ */
 
@@ -570,6 +1012,12 @@
     opts = opts || {};
     this.timeoutMs = opts.timeoutMs || 30000;
     this.onLog = opts.onLog || null;
+    // Optional auth handler for 401s: { handleUnauthorized(err) ->
+    // Promise<'retry'|'signin'|'fail'> }. The app supplies it; it
+    // refreshes the token ('retry'), starts the OAuth redirect ('signin'),
+    // or gives up ('fail', original error surfaces).
+    this.authHandler = opts.authHandler || null;
+    this._authRedirectStarted = false;
     this.transport = null;
     this.nextId = 1;
     this.connected = false;
@@ -607,6 +1055,10 @@
 
   // Low-level JSON-RPC request. Returns the `result` (or null for a
   // notification / 202). Throws McpError on transport or JSON-RPC errors.
+  //
+  // On a 401 (with an authHandler): the handler refreshes the token and
+  // the request is retried once, or starts the OAuth sign-in redirect
+  // (AUTH_REDIRECT error — the page is about to navigate away).
   McpClient.prototype.request = function (method, params, opts) {
     opts = opts || {};
     var self = this;
@@ -617,28 +1069,50 @@
 
     self._log('out', method, req);
 
-    var controller = null;
-    var signal = null;
-    if (typeof AbortController !== 'undefined') {
-      controller = new AbortController();
-      signal = controller.signal;
-    }
-    var sendP = self.transport.send(req, signal);
-    var timed = self._withTimeout(sendP, opts.timeoutMs);
-    if (controller) {
-      timed.then(function () { /* done */ }, function () { try { controller.abort(); } catch (e) { /* ignore */ } });
+    function attempt() {
+      var controller = null;
+      var signal = null;
+      if (typeof AbortController !== 'undefined') {
+        controller = new AbortController();
+        signal = controller.signal;
+      }
+      var sendP = self.transport.send(req, signal);
+      var timed = self._withTimeout(sendP, opts.timeoutMs);
+      if (controller) {
+        timed.then(function () { /* done */ }, function () { try { controller.abort(); } catch (e) { /* ignore */ } });
+      }
+      return timed.then(function (resp) {
+        if (resp === null || resp === undefined) return null; // notification / 202
+        self._log('in', method, resp);
+        if (resp.error) {
+          throw McpError(
+            'Server error (' + resp.error.code + '): ' + resp.error.message,
+            'RPC', resp.error
+          );
+        }
+        return resp.result !== undefined ? resp.result : resp;
+      });
     }
 
-    return timed.then(function (resp) {
-      if (resp === null || resp === undefined) return null; // notification / 202
-      self._log('in', method, resp);
-      if (resp.error) {
-        throw McpError(
-          'Server error (' + resp.error.code + '): ' + resp.error.message,
-          'RPC', resp.error
-        );
+    var p = attempt();
+    if (!self.authHandler) return p;
+    var retried = false;
+    return p.catch(function (e) {
+      if (!(e && e.code === 'HTTP' && e.status === 401)) throw e;
+      if (self._authRedirectStarted) {
+        throw McpError('Signing you in via the server\u2019s login\u2026', 'AUTH_REDIRECT');
       }
-      return resp.result !== undefined ? resp.result : resp;
+      return Promise.resolve(self.authHandler.handleUnauthorized(e)).then(function (action) {
+        if (action === 'retry' && !retried) {
+          retried = true;
+          return attempt();
+        }
+        if (action === 'signin') {
+          self._authRedirectStarted = true;
+          throw McpError('Signing you in via the server\u2019s login\u2026', 'AUTH_REDIRECT');
+        }
+        throw e; // 'fail' or anything else: surface the original 401
+      });
     });
   };
 
@@ -657,6 +1131,7 @@
     var self = this;
     self.transport = transport;
     self.connected = false;
+    self._authRedirectStarted = false;
 
     var lastErr = null;
     var chain = Promise.resolve();
@@ -669,7 +1144,7 @@
         return self.request('initialize', {
           protocolVersion: ver,
           capabilities: {},
-          clientInfo: { name: 'MCP Inspector', version: '1.0.0' }
+          clientInfo: { name: 'MCP Inspector', version: '1.2.0' }
         }).then(function (res) {
           initResult = res;
           usedVersion = ver;
@@ -726,6 +1201,7 @@
     }
     this.transport = null;
     this.connected = false;
+    this._authRedirectStarted = false;
     this.serverInfo = null;
     this.tools = [];
     this.resources = [];
@@ -745,13 +1221,20 @@
   };
 
   // Friendly one-line explanation for a transport failure, for the UI.
+  // Every message names the exact problem and the exact fix in the app.
   function explainError(e) {
     if (!e) return 'Unknown error';
+    if (e.code === 'AUTH_REDIRECT') return 'Signing you in via the server\u2019s login\u2026';
     if (e.code === 'NETWORK') {
-      return 'This server blocked the browser request (CORS) — use the built-in proxy (see README) or a CORS-enabled server.';
+      return 'This server blocked the browser request — check the Proxy URL below.';
     }
     if (e.code === 'TIMEOUT') return 'Request timed out after 30s — the server may be slow or unreachable.';
-    if (e.code === 'HTTP') return 'Server returned an HTTP error: ' + e.message + (e.detail ? ' — ' + e.detail : '');
+    if (e.code === 'HTTP') {
+      if (e.status === 401) {
+        return 'This server needs a Bearer token — paste one in Access token, or tap Connect to sign in.';
+      }
+      return 'Server returned an HTTP error: ' + e.message + (e.detail ? ' — ' + e.detail : '');
+    }
     if (e.code === 'RPC') return e.message;
     return e.message || String(e);
   }
@@ -762,6 +1245,13 @@
     StreamableHttpTransport: StreamableHttpTransport,
     SseTransport: SseTransport,
     DemoTransport: DemoTransport,
+    McpOAuth: McpOAuth,
+    buildProxyUrl: buildProxyUrl,
+    pkceChallenge: pkceChallenge,
+    createPkcePair: createPkcePair,
+    protectedResourceMetadataUrl: protectedResourceMetadataUrl,
+    authServerMetadataUrl: authServerMetadataUrl,
+    buildAuthorizeUrl: buildAuthorizeUrl,
     explainError: explainError,
     SseParser: SseParser,
     PROTOCOL_VERSIONS: PROTOCOL_VERSIONS

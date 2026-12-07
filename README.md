@@ -30,7 +30,7 @@
 
 Browsers block cross-origin requests unless the server sends CORS headers, and most MCP servers don't. If connecting fails with:
 
-> *This server blocked the browser request (CORS) — use the built-in proxy (see README) or a CORS-enabled server.*
+> *This server blocked the browser request — check the Proxy URL below.*
 
 …it means the server is fine — the browser is the one refusing. Three fixes:
 
@@ -48,13 +48,13 @@ npm install
 npm start          # listens on http://localhost:3000
 ```
 
-Then connect the app to:
+Then paste the proxy URL into the app's **Proxy URL** field:
 
 ```
-http://localhost:3000/mcp?url=https://your-mcp-server.example/mcp
+http://localhost:3000
 ```
 
-The proxy forwards `POST` (Streamable HTTP) and `GET` (SSE stream), passes `Mcp-Session-Id` through both ways, and streams responses back unchanged.
+Every request then goes to `<proxy>/mcp?url=<server-url>` — MCP calls, OAuth discovery, client registration and the token exchange alike. The proxy forwards requests generically (any method, raw body, bytes as-is: JSON and form-encoded), passes `Content-Type`, `Accept`, `Mcp-Session-Id` and `Authorization` upstream, passes `Content-Type`, `Mcp-Session-Id` and `WWW-Authenticate` back, preserves status codes (incl. 202 and 401), and streams responses back unchanged.
 
 ### Deploy the proxy free
 
@@ -63,7 +63,7 @@ The proxy forwards `POST` (Streamable HTTP) and `GET` (SSE stream), passes `Mcp-
 1. Push this repo to GitHub.
 2. [dashboard.render.com](https://dashboard.render.com) → New → Web Service → pick the repo.
 3. Root Directory: `server`, Build Command: `npm install`, Start Command: `npm start`. Free tier is fine.
-4. Use the Render URL as the proxy: `https://<your-app>.onrender.com/mcp?url=<mcp-server-url>`.
+4. Paste the Render URL into the app's **Proxy URL** field: `https://<your-app>.onrender.com` (the app appends `/mcp?url=<server-url>` itself).
 
 **Fly.io**:
 
@@ -73,9 +73,27 @@ fly launch --no-deploy   # accept defaults, then:
 fly deploy
 ```
 
-Then use `https://<your-app>.fly.dev/mcp?url=<mcp-server-url>`.
+Then use `https://<your-app>.fly.dev` as the **Proxy URL**.
 
-> Security: the proxy forwards to any URL it is given. Do not expose it publicly without authentication. For personal use, run it on localhost or set `ALLOWED_HOSTS` (comma-separated hostnames) to restrict targets.
+> Security: the proxy forwards to any URL it is given. Do not expose it publicly without authentication. For personal use, run it on localhost or set `ALLOWED_HOSTS` (comma-separated hostnames) to restrict targets. For an OAuth-protected server, `ALLOWED_HOSTS` must include BOTH the MCP host AND the authorization-server host (e.g. `stg-mcp.zstrike.io,stg-api.zstrike.io`).
+
+## Connecting to servers that need sign-in (OAuth)
+
+Some MCP servers answer `401 Unauthorized` with a `WWW-Authenticate: Bearer` challenge — they need a login before they talk MCP. The app handles that two ways:
+
+**Automatic sign-in (recommended).** Set the **Proxy URL** (above) if the server also blocks browser requests, then tap Connect. On a 401 the app:
+
+1. Reads the server's `/.well-known/oauth-protected-resource` document to find its authorization server.
+2. Reads the authorization server's `/.well-known/oauth-authorization-server` metadata.
+3. Registers itself as a public client (dynamic client registration, no secret).
+4. Sends you to the server's login page (authorization code + PKCE S256).
+5. On return, exchanges the code for tokens, stores them in `localStorage` (per server), and connects automatically.
+
+If the access token later expires, a 401 triggers one refresh-token retry automatically; if the refresh fails, the app signs you in again. **Sign out** (in the Connection panel) clears the stored tokens for that server.
+
+**Paste a token.** If you already have a Bearer token, paste it in **Access token** and tap Connect — the app sends `Authorization: Bearer <token>` on every call and never starts the redirect flow.
+
+If a server needs sign-in but publishes no authorization server, the app says so plainly: *"This server needs a Bearer token — paste one in Access token, or tap Connect to sign in."*
 
 ## Protocol notes
 

@@ -154,7 +154,7 @@
   /* ------------------------------------------------------------------ */
   /* Inputs & buttons                                                    */
   /* ------------------------------------------------------------------ */
-  input[type="text"], input[type="number"], input[type="url"], select, textarea {
+  input[type="text"], input[type="number"], input[type="url"], input[type="password"], select, textarea {
     width: 100%;
     background: var(--panel-2);
     border: 1px solid var(--border);
@@ -211,6 +211,24 @@
   .connect-grid { display: flex; flex-direction: column; gap: 8px; }
   .connect-grid .row { flex-wrap: wrap; }
   .connect-grid .row select { flex: 1; min-width: 140px; }
+
+  /* Proxy + token fields */
+  .conn-field { margin-top: 10px; }
+  .conn-field label {
+    display: block; font-size: 13px; font-weight: 600;
+    color: var(--muted); margin-bottom: 5px;
+  }
+  .conn-field label .field-hint { font-weight: 400; color: var(--faint); }
+  #proxy-input, #token-input { font-family: var(--font-mono); font-size: 14px; }
+  .auth-row {
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    margin-top: 10px; padding: 9px 12px;
+    background: var(--accent-dim);
+    border: 1px solid var(--accent-line);
+    border-radius: var(--r-sm);
+    font-size: 14px;
+  }
+  .auth-row .auth-signed { color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
 
   .chips { display: none; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   .chip {
@@ -490,6 +508,20 @@
         <button id="btn-connect" class="btn-primary" type="button">Connect</button>
       </div>
     </div>
+    <div class="conn-field">
+      <label for="proxy-input">Proxy URL <span class="field-hint">optional — routes every request around CORS and carries sign-in</span></label>
+      <input id="proxy-input" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+             placeholder="https://your-proxy.onrender.com" aria-label="Proxy URL (optional)">
+    </div>
+    <div class="conn-field">
+      <label for="token-input">Access token <span class="field-hint">optional — Bearer token for this server</span></label>
+      <input id="token-input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
+             placeholder="Paste a Bearer token" aria-label="Access token (optional)">
+    </div>
+    <div id="auth-row" class="auth-row">
+      <span id="auth-state-text" class="auth-signed"></span>
+      <button id="btn-sign-out" class="mini-btn btn-ghost" type="button">Sign out</button>
+    </div>
     <button id="btn-demo" class="btn-demo" type="button">
       <svg width="12" height="14" viewBox="0 0 12 14" fill="none" aria-hidden="true"><path d="M1 1.5 L11 7 L1 12.5 Z" fill="currentColor"/></svg>
       Try demo server — no setup
@@ -544,7 +576,7 @@
       Try demo server
     </button>
     <p class="hero-note">5 tools · runs entirely in this page · nothing to install</p>
-    <p class="hero-foot">Real servers usually block browser requests (CORS). If a connection fails with a CORS message, run the tiny proxy in <code>server/proxy.js</code> (see README) or use a CORS-enabled server.</p>
+    <p class="hero-foot">Real servers usually block browser requests (CORS). If a connection fails, paste your proxy URL in the Proxy URL field above — the app can also sign you in when a server needs login.</p>
   </section>
 
   <!-- Tabs -->
@@ -622,8 +654,8 @@
     <svg class="foot-wave" width="120" height="14" viewBox="0 0 120 14" fill="none" aria-hidden="true">
       <path d="M1 7 H22 L28 2 L36 12 L42 7 H78 L84 2 L92 12 L98 7 H119" stroke="#5d6d60" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
-    <p>MCP Inspector v1.0 · Single file, no tracking, no external requests.<br>
-    Demo server runs in this page. Real servers need CORS enabled or the proxy.</p>
+    <p>MCP Inspector v1.2 · Single file, no tracking, no external requests.<br>
+    Demo server runs in this page. Real servers need CORS enabled, or a proxy URL above.</p>
   </footer>
 </div>
 

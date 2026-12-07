@@ -85,6 +85,128 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* JSON syntax highlighting (hand-rolled, zero deps)                   */
+  /*                                                                    */
+  /* Safety rule: every chunk of text is HTML-escaped as it is emitted, */
+  /* so hostile input (a closing script tag, an img with onerror=...)   */
+  /* renders as text and can never execute. Tokenizing runs on the raw   */
+  /* JSON string, never on escaped text, so entities can never confuse   */
+  /* the lexer. NOTE: this comment must never contain the literal       */
+  /* closing-script sequence, or the inlined build breaks.              */
+  /* ------------------------------------------------------------------ */
+
+  // Pretty-printed JSON is capped: highlighting a giant payload must never
+  // freeze the UI. Callers show a truncation note when truncated is true.
+  var JSON_HIGHLIGHT_LIMIT = 200 * 1024; // chars
+
+  function byteLen(s) {
+    try { return new TextEncoder().encode(s).length; } catch (e) { return String(s).length; }
+  }
+  function formatBytes(n) {
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) {
+      var kb = (n / 1024).toFixed(1).replace(/\.0$/, '');
+      return kb + ' KB';
+    }
+    var mb = (n / (1024 * 1024)).toFixed(1).replace(/\.0$/, '');
+    return mb + ' MB';
+  }
+
+  // Escape + tokenize one pretty-printed JSON string into HTML spans.
+  // Returns { html, truncated }. Tokens: tok-key, tok-str, tok-num,
+  // tok-bool, tok-null, tok-punc (braces, commas, colons, whitespace).
+  function highlightJsonText(jsonText) {
+    var text = String(jsonText);
+    var truncated = false;
+    if (text.length > JSON_HIGHLIGHT_LIMIT) {
+      // Cut at a line boundary near the limit so we never split a token;
+      // fall back to a hard cut when one value spans the whole limit
+      // (e.g. a single 300 KB string has no line break to cut at).
+      var cut = text.lastIndexOf('\n', JSON_HIGHLIGHT_LIMIT);
+      if (cut < JSON_HIGHLIGHT_LIMIT / 2) cut = JSON_HIGHLIGHT_LIMIT;
+      text = text.slice(0, cut);
+      truncated = true;
+    }
+    // Groups: 1 = string, 2 = whitespace before a colon, 3 = colon,
+    // 4 = true/false/null. The string alternative runs first, so keywords
+    // and numbers inside strings are never matched as tokens.
+    var re = /("(?:\\.|[^"\\])*")(\s*)(:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+    var out = '';
+    var last = 0;
+    var m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) {
+        out += '<span class="tok-punc">' + escapeHtml(text.slice(last, m.index)) + '</span>';
+      }
+      if (m[1] !== undefined) {
+        if (m[3] === ':') {
+          out += '<span class="tok-key">' + escapeHtml(m[1]) + '</span>' +
+            escapeHtml(m[2]) + '<span class="tok-punc">:</span>';
+        } else {
+          out += '<span class="tok-str">' + escapeHtml(m[1]) + '</span>';
+        }
+      } else if (m[4] !== undefined) {
+        out += m[4] === 'null'
+          ? '<span class="tok-null">null</span>'
+          : '<span class="tok-bool">' + m[4] + '</span>';
+      } else {
+        out += '<span class="tok-num">' + escapeHtml(m[0]) + '</span>';
+      }
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) {
+      out += '<span class="tok-punc">' + escapeHtml(text.slice(last)) + '</span>';
+    }
+    return { html: out, truncated: truncated };
+  }
+
+  // Highlight any value as JSON. A string is parsed first: JSON text is
+  // highlighted, anything else renders as escaped plain text (plain: true).
+  // Returns { html, truncated, plain }.
+  function highlightJson(value) {
+    if (typeof value === 'string') {
+      try {
+        return highlightJsonText(JSON.stringify(JSON.parse(value), null, 2));
+      } catch (e) {
+        return { html: escapeHtml(value), truncated: false, plain: true };
+      }
+    }
+    var text;
+    try {
+      text = JSON.stringify(value, null, 2);
+    } catch (e) {
+      return { html: escapeHtml(String(value)), truncated: false, plain: true };
+    }
+    if (text === undefined) text = String(value);
+    return highlightJsonText(text);
+  }
+
+  // A <pre> for one content text block: highlighted when the text parses
+  // as JSON, plain text otherwise. Error blocks stay plain (red styling).
+  // note: muted truncation note shown when the highlighted JSON was capped.
+  function textBlock(text, isError, note) {
+    var pre = document.createElement('pre');
+    pre.className = 'result-text' + (isError ? ' is-error' : '');
+    if (isError) {
+      pre.textContent = text;
+      return pre;
+    }
+    var r = highlightJson(text);
+    if (r.plain) {
+      pre.textContent = text;
+      return pre;
+    }
+    pre.innerHTML = r.html;
+    if (r.truncated) {
+      var wrap = document.createElement('div');
+      wrap.appendChild(pre);
+      wrap.appendChild(el('div', 'trunc-note', note || 'Truncated — showing the first ~200 KB.'));
+      return wrap;
+    }
+    return pre;
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Proxy URL + access token (localStorage)                             */
   /* ------------------------------------------------------------------ */
 
@@ -445,7 +567,7 @@
     $('#tool-detail-name').textContent = tool.name;
     $('#tool-detail-desc').textContent = tool.description || 'No description.';
     var schema = tool.inputSchema || { type: 'object', properties: {} };
-    $('#tool-schema').textContent = JSON.stringify(schema, null, 2);
+    $('#tool-schema').innerHTML = highlightJson(schema).html;
     state.toolRawMode = false;
     $('#tool-form-wrap').style.display = 'block';
     $('#tool-json-wrap').style.display = 'none';
@@ -507,26 +629,48 @@
         else texts.push(JSON.stringify(c));
       });
     }
-    if (texts.length) {
-      var pre = document.createElement('pre');
-      pre.className = 'result-text' + (isError ? ' is-error' : '');
-      pre.textContent = texts.join('\n');
-      box.appendChild(pre);
-    }
-    if (res && res.structuredContent !== undefined) {
+    var hasStructured = res && res.structuredContent !== undefined;
+    var hasSummary = texts.length > 0 || hasStructured;
+    var truncMsg = 'Truncated — Copy JSON has the full response.';
+
+    // Summary first: the meaningful payload only.
+    texts.forEach(function (t) {
+      box.appendChild(textBlock(t, isError, truncMsg));
+    });
+    if (hasStructured) {
       var label = el('div', 'result-sub', 'structuredContent');
       box.appendChild(label);
       var sp = document.createElement('pre');
       sp.className = 'result-json';
-      sp.textContent = JSON.stringify(res.structuredContent, null, 2);
+      var sr = highlightJson(res.structuredContent);
+      sp.innerHTML = sr.html;
       box.appendChild(sp);
+      if (sr.truncated) box.appendChild(el('div', 'trunc-note', truncMsg));
     }
-    if (!texts.length && res && res.structuredContent === undefined) {
+    if (!hasSummary) {
+      // Nothing summarizable: the full result IS the summary.
       var raw = document.createElement('pre');
       raw.className = 'result-json';
-      raw.textContent = JSON.stringify(res, null, 2);
+      var rr = highlightJson(res);
+      raw.innerHTML = rr.html;
       box.appendChild(raw);
+      if (rr.truncated) box.appendChild(el('div', 'trunc-note', truncMsg));
+      return;
     }
+    // Full raw result, collapsed by default.
+    var fullText = JSON.stringify(res, null, 2);
+    var details = document.createElement('details');
+    details.className = 'full-response';
+    var summary = document.createElement('summary');
+    summary.textContent = 'Full response · ' + formatBytes(byteLen(fullText));
+    details.appendChild(summary);
+    var fp = document.createElement('pre');
+    fp.className = 'result-json';
+    var fr = highlightJson(res);
+    fp.innerHTML = fr.html;
+    details.appendChild(fp);
+    if (fr.truncated) details.appendChild(el('div', 'trunc-note', truncMsg));
+    box.appendChild(details);
   }
 
   /* ------------------------------------------------------------------ */
@@ -578,10 +722,16 @@
       contents.forEach(function (c) {
         var head = el('div', 'result-sub', escapeHtml(c.uri || r.uri) + (c.mimeType ? ' · ' + escapeHtml(c.mimeType) : ''));
         body.appendChild(head);
-        var pre = document.createElement('pre');
-        pre.className = 'result-text';
-        pre.textContent = c.text !== undefined ? c.text : JSON.stringify(c, null, 2);
-        body.appendChild(pre);
+        if (c.text !== undefined) {
+          body.appendChild(textBlock(c.text, false));
+        } else {
+          var jp = document.createElement('pre');
+          jp.className = 'result-json';
+          var jr = highlightJson(c);
+          jp.innerHTML = jr.html;
+          body.appendChild(jp);
+          if (jr.truncated) body.appendChild(el('div', 'trunc-note', 'Truncated — showing the first ~200 KB.'));
+        }
       });
       var copyBtn = el('button', 'mini-btn', 'Copy content');
       copyBtn.type = 'button';
@@ -665,11 +815,15 @@
       msgs.forEach(function (m) {
         var role = el('div', 'result-sub', escapeHtml(m.role || 'user'));
         box.appendChild(role);
-        var pre = document.createElement('pre');
-        pre.className = 'result-text';
         var c = m.content;
-        pre.textContent = (c && c.text) ? c.text : JSON.stringify(c, null, 2);
-        box.appendChild(pre);
+        if (c && c.text) {
+          box.appendChild(textBlock(c.text, false));
+        } else {
+          var jp = document.createElement('pre');
+          jp.className = 'result-json';
+          jp.innerHTML = highlightJson(c).html;
+          box.appendChild(jp);
+        }
       });
     }).catch(function (e) {
       box.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e, !!currentProxyUrl())) + '</div>';
@@ -971,5 +1125,11 @@
     document.addEventListener('DOMContentLoaded', init);
   } else {
     init();
+  }
+
+  // Test hook (used by hidden_tests): exposes the pure render helpers.
+  // Same pattern as window._mcpOAuth — harmless in production.
+  if (typeof window !== 'undefined') {
+    window.__mcpInspector = { highlightJson: highlightJson, textBlock: textBlock };
   }
 })();

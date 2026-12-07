@@ -204,13 +204,13 @@
     }
   }
 
-  function setConnecting(b) {
+  function setConnecting(b, label) {
     state.connecting = b;
     $('#btn-connect').disabled = b;
     $('#btn-demo').disabled = b;
     var demo2 = $('#btn-demo-2');
     if (demo2) demo2.disabled = b;
-    if (b) setStatus('connecting', 'Connecting…');
+    if (b) setStatus('connecting', label || 'Connecting…');
   }
 
   /* ------------------------------------------------------------------ */
@@ -480,7 +480,7 @@
       state.lastToolResult = res;
       renderToolResult(res);
     }).catch(function (e) {
-      resultBox.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e)) + '</div>';
+      resultBox.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e, !!currentProxyUrl())) + '</div>';
     }).then(function () {
       btn.disabled = false;
       btn.textContent = 'Call';
@@ -590,7 +590,7 @@
       });
       body.appendChild(copyBtn);
     }).catch(function (e) {
-      body.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e)) + '</div>';
+      body.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e, !!currentProxyUrl())) + '</div>';
     });
   }
 
@@ -672,7 +672,7 @@
         box.appendChild(pre);
       });
     }).catch(function (e) {
-      box.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e)) + '</div>';
+      box.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e, !!currentProxyUrl())) + '</div>';
     }).then(function () {
       btn.disabled = false;
       btn.textContent = 'Get prompt';
@@ -732,11 +732,19 @@
     var headersFn = kind === 'demo' ? undefined : authHeadersFor(url);
     var authHandler = kind === 'demo' ? null : makeAuthHandler(url, proxyUrl, manualToken);
 
-    setConnecting(true);
+    var connectingLabel = proxyUrl
+      ? 'Connecting… waking the proxy if needed (up to a minute on first try)'
+      : 'Connecting…';
+    setConnecting(true, connectingLabel);
     state.logEntries = [];
     renderLog();
 
-    var client = new MCP.McpClient({ onLog: onLog, authHandler: authHandler });
+    // A free-hosted proxy sleeps when idle and can take ~a minute to wake,
+    // so with a proxy set each request gets 90s (30s without one), and a
+    // transient failure is retried once inside the client (see onRetry).
+    var timeoutMs = proxyUrl ? 90000 : 30000;
+    var onRetry = function () { setStatus('connecting', 'Proxy did not answer — retrying…'); };
+    var client = new MCP.McpClient({ onLog: onLog, authHandler: authHandler, timeoutMs: timeoutMs, onRetry: onRetry });
     var label = kind === 'demo' ? 'Demo server' : url;
 
     function finishOk(info) {
@@ -763,7 +771,7 @@
         toast('Signing you in via the server\u2019s login\u2026');
         return;
       }
-      showConnectError(e, manualToken);
+      showConnectError(e, manualToken, proxyUrl);
     }
 
     function beginConnect() {
@@ -772,7 +780,7 @@
         client.connect(makeTransport('streamable', effectiveUrl, headersFn)).then(finishOk, function (e) {
           var is404 = e && e.code === 'HTTP' && /404|405/.test(e.message);
           if (is404) {
-            var client2 = new MCP.McpClient({ onLog: onLog, authHandler: authHandler });
+            var client2 = new MCP.McpClient({ onLog: onLog, authHandler: authHandler, timeoutMs: timeoutMs, onRetry: onRetry });
             client2.connect(makeTransport('sse', effectiveUrl, headersFn)).then(function (info) {
               state.client = client2;
               renderServerInfo(info);
@@ -808,10 +816,10 @@
     beginConnect();
   }
 
-  function showConnectError(e, manualToken) {
+  function showConnectError(e, manualToken, proxyUrl) {
     var box = $('#connect-error');
     box.style.display = 'block';
-    var text = MCP.explainError(e);
+    var text = MCP.explainError(e, !!proxyUrl);
     if (e && e.code === 'HTTP' && e.status === 401 && manualToken) {
       text = 'That access token was rejected (401) — check it, or clear it and tap Connect to sign in.';
     }

@@ -1681,6 +1681,9 @@
     // refreshes the token ('retry'), starts the OAuth redirect ('signin'),
     // or gives up ('fail', original error surfaces).
     this.authHandler = opts.authHandler || null;
+    // Called (once, before the delay) when a transient NETWORK/TIMEOUT
+    // failure is about to be retried — the UI uses it to say "retrying…".
+    this.onRetry = opts.onRetry || null;
     this._authRedirectStarted = false;
     this.transport = null;
     this.nextId = 1;
@@ -1705,7 +1708,9 @@
     var timer;
     var timeoutP = new Promise(function (_, reject) {
       timer = setTimeout(function () {
-        reject(McpError('Request timed out after ' + timeoutMs + 'ms', 'TIMEOUT'));
+        var err = McpError('Request timed out after ' + timeoutMs + 'ms', 'TIMEOUT');
+        err.timeoutMs = timeoutMs;
+        reject(err);
       }, timeoutMs);
     });
     return Promise.race([promise, timeoutP]).then(function (v) {
@@ -1733,6 +1738,11 @@
 
     self._log('out', method, req);
 
+    // One transient retry per request: a network blip or a sleeping proxy
+    // (free hosting takes ~a minute to wake) must not kill the connect.
+    // Never retries after sign-in has started, and never retries a 401 —
+    // that path belongs to the authHandler below.
+    var retriedTransient = false;
     function attempt() {
       var controller = null;
       var signal = null;
@@ -1755,6 +1765,15 @@
           );
         }
         return resp.result !== undefined ? resp.result : resp;
+      }).catch(function (e) {
+        if (!self._authRedirectStarted && !retriedTransient &&
+            e && (e.code === 'NETWORK' || e.code === 'TIMEOUT')) {
+          retriedTransient = true;
+          if (self.onRetry) { try { self.onRetry(e); } catch (err) { /* ignore */ } }
+          var delayMs = opts.retryDelayMs !== undefined ? opts.retryDelayMs : 2000;
+          return new Promise(function (resolve) { setTimeout(resolve, delayMs); }).then(attempt);
+        }
+        throw e;
       });
     }
 
@@ -1886,13 +1905,23 @@
 
   // Friendly one-line explanation for a transport failure, for the UI.
   // Every message names the exact problem and the exact fix in the app.
-  function explainError(e) {
+  // `viaProxy`: the failed request went through the Proxy URL, so a
+  // NETWORK error means the proxy could not be reached — the server was
+  // never contacted. Without a proxy, NETWORK means the browser refused
+  // the request (usually CORS), so the message blames the server setup.
+  function explainError(e, viaProxy) {
     if (!e) return 'Unknown error';
     if (e.code === 'AUTH_REDIRECT') return 'Signing you in via the server\u2019s login\u2026';
     if (e.code === 'NETWORK') {
+      if (viaProxy) {
+        return 'Could not reach the proxy — it may be waking up (free hosting sleeps when idle). Wait a few seconds and tap Connect again.';
+      }
       return 'This server blocked the browser request — check the Proxy URL below.';
     }
-    if (e.code === 'TIMEOUT') return 'Request timed out after 30s — the server may be slow or unreachable.';
+    if (e.code === 'TIMEOUT') {
+      var secs = e.timeoutMs ? Math.round(e.timeoutMs / 1000) : 30;
+      return 'Request timed out after ' + secs + 's — the server may be slow or unreachable.';
+    }
     if (e.code === 'HTTP') {
       if (e.status === 401) {
         return 'This server needs a Bearer token — paste one in Access token, or tap Connect to sign in.';
@@ -2130,13 +2159,13 @@
     }
   }
 
-  function setConnecting(b) {
+  function setConnecting(b, label) {
     state.connecting = b;
     $('#btn-connect').disabled = b;
     $('#btn-demo').disabled = b;
     var demo2 = $('#btn-demo-2');
     if (demo2) demo2.disabled = b;
-    if (b) setStatus('connecting', 'Connecting…');
+    if (b) setStatus('connecting', label || 'Connecting…');
   }
 
   /* ------------------------------------------------------------------ */
@@ -2406,7 +2435,7 @@
       state.lastToolResult = res;
       renderToolResult(res);
     }).catch(function (e) {
-      resultBox.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e)) + '</div>';
+      resultBox.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e, !!currentProxyUrl())) + '</div>';
     }).then(function () {
       btn.disabled = false;
       btn.textContent = 'Call';
@@ -2516,7 +2545,7 @@
       });
       body.appendChild(copyBtn);
     }).catch(function (e) {
-      body.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e)) + '</div>';
+      body.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e, !!currentProxyUrl())) + '</div>';
     });
   }
 
@@ -2598,7 +2627,7 @@
         box.appendChild(pre);
       });
     }).catch(function (e) {
-      box.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e)) + '</div>';
+      box.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e, !!currentProxyUrl())) + '</div>';
     }).then(function () {
       btn.disabled = false;
       btn.textContent = 'Get prompt';
@@ -2658,11 +2687,19 @@
     var headersFn = kind === 'demo' ? undefined : authHeadersFor(url);
     var authHandler = kind === 'demo' ? null : makeAuthHandler(url, proxyUrl, manualToken);
 
-    setConnecting(true);
+    var connectingLabel = proxyUrl
+      ? 'Connecting… waking the proxy if needed (up to a minute on first try)'
+      : 'Connecting…';
+    setConnecting(true, connectingLabel);
     state.logEntries = [];
     renderLog();
 
-    var client = new MCP.McpClient({ onLog: onLog, authHandler: authHandler });
+    // A free-hosted proxy sleeps when idle and can take ~a minute to wake,
+    // so with a proxy set each request gets 90s (30s without one), and a
+    // transient failure is retried once inside the client (see onRetry).
+    var timeoutMs = proxyUrl ? 90000 : 30000;
+    var onRetry = function () { setStatus('connecting', 'Proxy did not answer — retrying…'); };
+    var client = new MCP.McpClient({ onLog: onLog, authHandler: authHandler, timeoutMs: timeoutMs, onRetry: onRetry });
     var label = kind === 'demo' ? 'Demo server' : url;
 
     function finishOk(info) {
@@ -2689,7 +2726,7 @@
         toast('Signing you in via the server\u2019s login\u2026');
         return;
       }
-      showConnectError(e, manualToken);
+      showConnectError(e, manualToken, proxyUrl);
     }
 
     function beginConnect() {
@@ -2698,7 +2735,7 @@
         client.connect(makeTransport('streamable', effectiveUrl, headersFn)).then(finishOk, function (e) {
           var is404 = e && e.code === 'HTTP' && /404|405/.test(e.message);
           if (is404) {
-            var client2 = new MCP.McpClient({ onLog: onLog, authHandler: authHandler });
+            var client2 = new MCP.McpClient({ onLog: onLog, authHandler: authHandler, timeoutMs: timeoutMs, onRetry: onRetry });
             client2.connect(makeTransport('sse', effectiveUrl, headersFn)).then(function (info) {
               state.client = client2;
               renderServerInfo(info);
@@ -2734,10 +2771,10 @@
     beginConnect();
   }
 
-  function showConnectError(e, manualToken) {
+  function showConnectError(e, manualToken, proxyUrl) {
     var box = $('#connect-error');
     box.style.display = 'block';
-    var text = MCP.explainError(e);
+    var text = MCP.explainError(e, !!proxyUrl);
     if (e && e.code === 'HTTP' && e.status === 401 && manualToken) {
       text = 'That access token was rejected (401) — check it, or clear it and tap Connect to sign in.';
     }

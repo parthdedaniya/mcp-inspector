@@ -38,6 +38,8 @@ Browsers block cross-origin requests unless the server sends CORS headers, and m
 2. **Enable CORS on the server** (e.g. `Access-Control-Allow-Origin: *`).
 3. **Run the server on the same origin** as the app.
 
+That message appears when no Proxy URL is set. With a proxy set, a failure to reach the proxy says so instead — see "Proxy" below.
+
 ## Proxy (for CORS-blocked servers)
 
 A tiny Node/Express forwarder in `server/`:
@@ -55,6 +57,8 @@ http://localhost:3000
 ```
 
 Every request then goes to `<proxy>/mcp?url=<server-url>` — MCP calls, OAuth discovery, client registration and the token exchange alike. The proxy forwards requests generically (any method, raw body, bytes as-is: JSON and form-encoded), passes `Content-Type`, `Accept`, `Mcp-Session-Id` and `Authorization` upstream, passes `Content-Type`, `Mcp-Session-Id` and `WWW-Authenticate` back, preserves status codes (incl. 202 and 401), and streams responses back unchanged.
+
+Free hosts sleep when idle: the first request after a quiet spell can take ~a minute while the proxy wakes up. The app accounts for that — with a Proxy URL set it waits up to 90s per request (30s without one) and retries once if the proxy doesn't answer the first time. If you still see *"Could not reach the proxy…"*, wait a few seconds and tap Connect again.
 
 ### Deploy the proxy free
 
@@ -100,7 +104,7 @@ If a server needs sign-in but publishes no authorization server, the app says so
 - JSON-RPC 2.0 over HTTP. Streamable HTTP responses may be a single JSON body or a `text/event-stream` (SSE) stream — both are parsed.
 - `Mcp-Session-Id` from the server is captured and sent on later requests.
 - HTTP `202` (accepted, no body) is treated as a successful notification.
-- Timeouts: 30s per request (AbortController).
+- Timeouts: 30s per request (90s when a Proxy URL is set — free proxies can take ~a minute to wake), with one automatic retry on a transient network failure (AbortController).
 - The demo server goes through the exact same client code path as real transports.
 
 ## Project layout

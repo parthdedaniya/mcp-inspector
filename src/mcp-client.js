@@ -1017,6 +1017,9 @@
     // refreshes the token ('retry'), starts the OAuth redirect ('signin'),
     // or gives up ('fail', original error surfaces).
     this.authHandler = opts.authHandler || null;
+    // Called (once, before the delay) when a transient NETWORK/TIMEOUT
+    // failure is about to be retried — the UI uses it to say "retrying…".
+    this.onRetry = opts.onRetry || null;
     this._authRedirectStarted = false;
     this.transport = null;
     this.nextId = 1;
@@ -1041,7 +1044,9 @@
     var timer;
     var timeoutP = new Promise(function (_, reject) {
       timer = setTimeout(function () {
-        reject(McpError('Request timed out after ' + timeoutMs + 'ms', 'TIMEOUT'));
+        var err = McpError('Request timed out after ' + timeoutMs + 'ms', 'TIMEOUT');
+        err.timeoutMs = timeoutMs;
+        reject(err);
       }, timeoutMs);
     });
     return Promise.race([promise, timeoutP]).then(function (v) {
@@ -1069,6 +1074,11 @@
 
     self._log('out', method, req);
 
+    // One transient retry per request: a network blip or a sleeping proxy
+    // (free hosting takes ~a minute to wake) must not kill the connect.
+    // Never retries after sign-in has started, and never retries a 401 —
+    // that path belongs to the authHandler below.
+    var retriedTransient = false;
     function attempt() {
       var controller = null;
       var signal = null;
@@ -1091,6 +1101,15 @@
           );
         }
         return resp.result !== undefined ? resp.result : resp;
+      }).catch(function (e) {
+        if (!self._authRedirectStarted && !retriedTransient &&
+            e && (e.code === 'NETWORK' || e.code === 'TIMEOUT')) {
+          retriedTransient = true;
+          if (self.onRetry) { try { self.onRetry(e); } catch (err) { /* ignore */ } }
+          var delayMs = opts.retryDelayMs !== undefined ? opts.retryDelayMs : 2000;
+          return new Promise(function (resolve) { setTimeout(resolve, delayMs); }).then(attempt);
+        }
+        throw e;
       });
     }
 
@@ -1222,13 +1241,23 @@
 
   // Friendly one-line explanation for a transport failure, for the UI.
   // Every message names the exact problem and the exact fix in the app.
-  function explainError(e) {
+  // `viaProxy`: the failed request went through the Proxy URL, so a
+  // NETWORK error means the proxy could not be reached — the server was
+  // never contacted. Without a proxy, NETWORK means the browser refused
+  // the request (usually CORS), so the message blames the server setup.
+  function explainError(e, viaProxy) {
     if (!e) return 'Unknown error';
     if (e.code === 'AUTH_REDIRECT') return 'Signing you in via the server\u2019s login\u2026';
     if (e.code === 'NETWORK') {
+      if (viaProxy) {
+        return 'Could not reach the proxy — it may be waking up (free hosting sleeps when idle). Wait a few seconds and tap Connect again.';
+      }
       return 'This server blocked the browser request — check the Proxy URL below.';
     }
-    if (e.code === 'TIMEOUT') return 'Request timed out after 30s — the server may be slow or unreachable.';
+    if (e.code === 'TIMEOUT') {
+      var secs = e.timeoutMs ? Math.round(e.timeoutMs / 1000) : 30;
+      return 'Request timed out after ' + secs + 's — the server may be slow or unreachable.';
+    }
     if (e.code === 'HTTP') {
       if (e.status === 401) {
         return 'This server needs a Bearer token — paste one in Access token, or tap Connect to sign in.';

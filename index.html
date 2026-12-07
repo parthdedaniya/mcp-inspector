@@ -1,0 +1,2187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MCP Inspector</title>
+<style>
+  /* ==========================================================================
+   * MCP Inspector — "Signal" theme · single-file app.
+   * No external assets: system fonts only, hand-rolled CSS, inline SVG.
+   * Hallmark · pre-emit critique: P5 H5 E4 S5 R4 V5
+   * theme: Signal · macrostructure: Workbench · genre: modern-minimal (dev tool)
+   * personality: dense pro-tool · accent: one phosphor signal-green
+   * ========================================================================== */
+  :root {
+    /* Neutral ramp (green-tinted near-blacks) */
+    --bg: #0a0d0a;
+    --panel: #10140f;
+    --panel-2: #161b15;
+    --panel-3: #1d231c;
+    --border: #263026;
+    --border-strong: #37473a;
+    /* Text */
+    --text: #e9efe9;
+    --muted: #8fa091;
+    --faint: #5d6d60;
+    /* One accent, used sparingly */
+    --accent: #3dffa0;
+    --accent-ink: #052417;
+    --accent-dim: rgba(61, 255, 160, 0.10);
+    --accent-line: rgba(61, 255, 160, 0.38);
+    /* Semantic */
+    --wire-in: #5ecf8f;
+    --amber: #ffb454;
+    --amber-dim: rgba(255, 180, 84, 0.12);
+    --red: #ff7070;
+    --red-dim: rgba(255, 112, 112, 0.12);
+    /* Type */
+    --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace;
+    /* Space (4px base) */
+    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px; --sp-7: 48px;
+    /* Shape */
+    --r-sm: 8px; --r-md: 10px; --r-lg: 14px;
+  }
+  * { box-sizing: border-box; }
+  html, body { overflow-x: clip; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background-color: var(--bg);
+    background-image: radial-gradient(circle, rgba(233, 239, 233, 0.05) 1px, transparent 1px);
+    background-size: 22px 22px;
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 16px;
+    line-height: 1.5;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 0 14px 48px; }
+
+  /* ------------------------------------------------------------------ */
+  /* Masthead — sticky instrument strip                                  */
+  /* ------------------------------------------------------------------ */
+  header.masthead {
+    position: sticky; top: 0; z-index: 20;
+    margin: 0 -14px; padding: 12px 14px 10px;
+    background: rgba(10, 13, 10, 0.94);
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .mark {
+    flex-shrink: 0; width: 40px; height: 40px;
+    display: grid; place-items: center;
+    background: var(--panel-2);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-md);
+  }
+  .mark svg { display: block; }
+  .brand-text { flex: 1; min-width: 0; }
+  h1 {
+    font-size: 21px; font-weight: 800; line-height: 1.15;
+    letter-spacing: -0.02em; margin: 0; font-style: normal;
+    overflow-wrap: anywhere;
+  }
+  .tagline {
+    display: block; font-size: 12px; color: var(--muted);
+    margin-top: 2px; overflow-wrap: anywhere;
+  }
+  .pill {
+    flex-shrink: 0;
+    display: inline-flex; align-items: center; gap: 7px;
+    font-size: 13px; font-weight: 600;
+    padding: 7px 12px; border-radius: 999px;
+    background: var(--panel-2); color: var(--muted);
+    border: 1px solid var(--border);
+    white-space: nowrap; max-width: 46vw; overflow: hidden; text-overflow: ellipsis;
+  }
+  .pill::before {
+    content: ""; flex-shrink: 0;
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--faint);
+  }
+  .pill.connecting { color: var(--amber); border-color: var(--amber); }
+  .pill.connecting::before { background: var(--amber); animation: pulse-amber 1s infinite; }
+  .pill.connected { color: var(--accent); border-color: var(--accent-line); }
+  .pill.connected::before { background: var(--accent); animation: pulse 1.6s infinite; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(61, 255, 160, 0.45); }
+    70% { box-shadow: 0 0 0 7px rgba(61, 255, 160, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(61, 255, 160, 0); }
+  }
+  @keyframes pulse-amber {
+    0% { box-shadow: 0 0 0 0 rgba(255, 180, 84, 0.45); }
+    70% { box-shadow: 0 0 0 7px rgba(255, 180, 84, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(255, 180, 84, 0); }
+  }
+  /* Heartbeat line — the wire, alive under the masthead */
+  .signal-line { display: block; width: 100%; height: 18px; margin-top: 8px; }
+  .signal-line .trace { stroke: var(--accent); stroke-width: 1.5; fill: none; opacity: 0.4; }
+  .signal-line .pulse {
+    stroke: var(--accent); stroke-width: 1.5; fill: none;
+    stroke-dasharray: 90 630; stroke-linecap: round;
+    animation: sweep 7s linear infinite; opacity: 0.9;
+  }
+  header.masthead:has(.pill.connected) .signal-line .trace { opacity: 0.7; }
+  header.masthead:has(.pill.connected) .signal-line .pulse { animation-duration: 2.2s; }
+  @keyframes sweep { from { stroke-dashoffset: 720; } to { stroke-dashoffset: 0; } }
+
+  /* ------------------------------------------------------------------ */
+  /* Panels                                                              */
+  /* ------------------------------------------------------------------ */
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    padding: var(--sp-4);
+    margin-top: var(--sp-4);
+  }
+  .panel-label {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 11px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--muted); margin: 0 0 12px;
+  }
+  .panel-label::before {
+    content: ""; width: 7px; height: 7px; flex-shrink: 0;
+    background: var(--accent); border-radius: 2px;
+  }
+  .panel h2 { font-size: 15px; margin: 0 0 10px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .row { display: flex; gap: 8px; }
+  .row > * { min-width: 0; }
+
+  /* ------------------------------------------------------------------ */
+  /* Inputs & buttons                                                    */
+  /* ------------------------------------------------------------------ */
+  input[type="text"], input[type="number"], input[type="url"], select, textarea {
+    width: 100%;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--r-sm);
+    padding: 12px 10px;
+    font-size: 16px;
+    font-family: inherit;
+    outline: none;
+  }
+  #url-input { font-family: var(--font-mono); font-size: 14px; }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+  textarea { resize: vertical; font-family: var(--font-mono); font-size: 14px; }
+  select {
+    min-height: 48px;
+    appearance: none; -webkit-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%238fa091' stroke-width='1.5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 12px center;
+    padding-right: 34px;
+  }
+  button {
+    font-family: inherit; font-size: 16px; font-weight: 600;
+    border-radius: var(--r-sm); border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--text);
+    padding: 12px 16px; min-height: 48px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, transform 0.06s, color 0.15s;
+  }
+  button:hover { border-color: var(--border-strong); }
+  button:active { transform: translateY(1px); }
+  button:disabled { opacity: 0.45; cursor: default; transform: none; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .btn-primary {
+    background: var(--accent); border-color: var(--accent);
+    color: var(--accent-ink); flex: 1;
+  }
+  .btn-primary:hover { background: #54ffb0; border-color: #54ffb0; }
+  .btn-ghost { background: transparent; }
+  .btn-ghost:hover { border-color: var(--accent-line); color: var(--accent); }
+  .btn-demo {
+    width: 100%; margin-top: 10px;
+    display: flex; align-items: center; justify-content: center; gap: 9px;
+    background: var(--accent-dim);
+    border: 1px solid var(--accent-line);
+    color: var(--accent);
+  }
+  .btn-demo:hover { background: rgba(61, 255, 160, 0.16); border-color: var(--accent); }
+  .btn-demo svg { flex-shrink: 0; }
+  .mini-btn {
+    font-size: 13px; font-weight: 600;
+    min-height: 34px; padding: 6px 10px;
+  }
+  .connect-grid { display: flex; flex-direction: column; gap: 8px; }
+  .connect-grid .row { flex-wrap: wrap; }
+  .connect-grid .row select { flex: 1; min-width: 140px; }
+
+  .chips { display: none; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chip {
+    font-family: var(--font-mono);
+    font-size: 12px; font-weight: 400;
+    padding: 7px 10px; min-height: 34px;
+    border-radius: 999px;
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .chip:hover { border-color: var(--accent-line); color: var(--accent); }
+
+  .error-box {
+    background: var(--red-dim);
+    border: 1px solid rgba(255, 112, 112, 0.5);
+    color: #fecaca;
+    border-radius: var(--r-sm);
+    padding: 12px;
+    font-size: 14px;
+    margin-top: 10px;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Server info                                                         */
+  /* ------------------------------------------------------------------ */
+  .info-grid { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 14px; }
+  .info-grid dt { color: var(--muted); }
+  .info-grid dd { margin: 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 13px; }
+  .cap-chip {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 12px; font-weight: 600;
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 999px; padding: 4px 10px; margin: 2px 4px 2px 0;
+  }
+  #info-counts { margin-top: 10px; font-size: 14px; color: var(--muted); font-family: var(--font-mono); font-size: 13px; }
+
+  /* ------------------------------------------------------------------ */
+  /* First-run hero (empty state)                                        */
+  /* ------------------------------------------------------------------ */
+  .hero { padding: var(--sp-5) var(--sp-4) var(--sp-4); }
+  .hero-title {
+    font-size: clamp(28px, 7vw, 40px);
+    font-weight: 800; line-height: 1.1; letter-spacing: -0.03em;
+    margin: 0 0 10px; font-style: normal; overflow-wrap: anywhere;
+  }
+  .hero-title .accent-word { color: var(--accent); }
+  .hero p { margin: 0 0 12px; }
+  .handshake {
+    display: block; width: 100%; max-width: 420px; height: auto;
+    margin: 14px 0 4px;
+  }
+  .handshake .hs-box { fill: var(--panel-2); stroke: var(--border-strong); }
+  .handshake .hs-label { fill: var(--text); font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; }
+  .handshake .hs-wire { stroke: var(--border-strong); stroke-width: 1.5; fill: none; }
+  .handshake .hs-arrow { stroke: var(--accent); stroke-width: 1.5; fill: none; }
+  .handshake .hs-method { fill: var(--muted); font-family: var(--font-mono); font-size: 10px; }
+  .btn-hero {
+    width: 100%; margin-top: 14px;
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+    background: var(--accent); border-color: var(--accent);
+    color: var(--accent-ink); font-size: 17px; min-height: 54px;
+  }
+  .btn-hero:hover { background: #54ffb0; border-color: #54ffb0; }
+  .btn-hero svg { flex-shrink: 0; }
+  .hero-note {
+    text-align: center; font-size: 13px; color: var(--muted); margin: 10px 0 0;
+  }
+  .hero-foot { font-size: 13px; color: var(--faint); margin: 14px 0 0; }
+  .hero-foot code { font-family: var(--font-mono); color: var(--muted); }
+
+  /* ------------------------------------------------------------------ */
+  /* Tabs                                                                */
+  /* ------------------------------------------------------------------ */
+  #tabs-section { margin-top: var(--sp-4); }
+  .tabs {
+    display: flex; gap: 2px;
+    overflow-x: auto; -webkit-overflow-scrolling: touch;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    padding: 4px;
+    margin-bottom: 12px;
+  }
+  .tab-btn {
+    flex: 1; white-space: nowrap; min-height: 44px;
+    background: transparent; color: var(--muted);
+    border: none; border-radius: var(--r-sm);
+    box-shadow: inset 0 -2px 0 transparent;
+  }
+  .tab-btn:hover { color: var(--text); border: none; }
+  .tab-btn.active {
+    background: var(--accent-dim); color: var(--accent);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  .tab-btn .badge {
+    display: inline-block; min-width: 20px;
+    background: var(--panel-3); border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 12px; padding: 1px 6px; margin-left: 4px;
+  }
+  .tab-btn.active .badge { background: rgba(61, 255, 160, 0.16); }
+  .search { margin-bottom: 10px; }
+
+  /* ------------------------------------------------------------------ */
+  /* Lists                                                               */
+  /* ------------------------------------------------------------------ */
+  .item-row {
+    position: relative;
+    display: block; width: 100%; text-align: left;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--r-md); padding: 12px 34px 12px 12px; margin-bottom: 8px;
+  }
+  .item-row::after {
+    content: "›"; position: absolute; right: 13px; top: 50%;
+    transform: translateY(-50%);
+    color: var(--faint); font-size: 22px; font-weight: 400; line-height: 1;
+  }
+  .item-row:hover { background: var(--panel-2); border-color: var(--border-strong); }
+  .item-row.active {
+    border-color: var(--accent-line);
+    background: var(--accent-dim);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .item-row.active::after { color: var(--accent); }
+  .item-name {
+    display: block; font-family: var(--font-mono); font-weight: 700;
+    font-size: 14px; overflow-wrap: anywhere;
+  }
+  .item-desc { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; overflow-wrap: anywhere; }
+
+  /* Workbench: list + detail side by side on wide screens */
+  @media (min-width: 900px) {
+    .wrap { max-width: 1060px; }
+    .workbench {
+      display: grid;
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+      gap: 14px; align-items: start;
+    }
+    .workbench .detail { margin-top: 0; }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Detail panels                                                       */
+  /* ------------------------------------------------------------------ */
+  .detail { margin-top: 12px; }
+  .detail h3 {
+    font-family: var(--font-mono); font-size: 17px; font-weight: 700;
+    margin: 0 0 4px; overflow-wrap: anywhere;
+  }
+  .detail .desc { color: var(--muted); font-size: 14px; margin: 0 0 12px; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 5px; }
+  .field .req { color: var(--red); }
+  .field-desc { display: block; font-weight: 400; color: var(--muted); font-size: 13px; }
+  .field-check { display: flex; align-items: center; gap: 10px; }
+  .field-check input { width: 22px; height: 22px; accent-color: var(--accent); }
+  .field-check label { margin-bottom: 0; }
+  details.schema { margin: 10px 0; }
+  details.schema summary { color: var(--muted); font-size: 13px; cursor: pointer; padding: 6px 0; }
+  .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .actions .btn-primary { flex: 1; min-width: 120px; }
+
+  pre {
+    background: #070907;
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    padding: 12px;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    margin: 8px 0;
+  }
+  .result-text { white-space: pre-wrap; }
+  .result-text.is-error { border-color: rgba(255, 112, 112, 0.6); color: #fecaca; }
+  .result-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 12px; }
+  .result-title { font-weight: 700; font-size: 14px; }
+  .result-title::before {
+    content: ""; display: inline-block; width: 8px; height: 8px;
+    background: var(--accent); border-radius: 50%; margin-right: 8px;
+  }
+  .result-sub { font-size: 13px; color: var(--muted); margin-top: 10px; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 12px; }
+
+  /* ------------------------------------------------------------------ */
+  /* Log — the wire                                                      */
+  /* ------------------------------------------------------------------ */
+  .log-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .log-row {
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--border-strong);
+    border-radius: var(--r-md); padding: 10px 12px; margin-bottom: 8px;
+    background: var(--panel);
+  }
+  .log-row:has(.log-dir.out) { border-left-color: var(--accent); }
+  .log-row:has(.log-dir.in) { border-left-color: var(--wire-in); }
+  .log-head { display: flex; align-items: center; gap: 8px; }
+  .log-time {
+    color: var(--muted); font-size: 13px;
+    font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+  }
+  .log-dir { font-weight: 700; font-size: 15px; font-family: var(--font-mono); }
+  .log-dir.out { color: var(--accent); }
+  .log-dir.in { color: var(--wire-in); }
+  .log-method {
+    font-family: var(--font-mono); font-weight: 600; font-size: 13px;
+    overflow-wrap: anywhere; flex: 1; min-width: 0;
+  }
+  .log-details summary { color: var(--muted); font-size: 13px; cursor: pointer; padding: 6px 0; }
+
+  footer { margin-top: 28px; text-align: center; }
+  .foot-wave { display: block; margin: 0 auto 10px; opacity: 0.6; }
+  footer p { margin: 0; color: var(--muted); font-size: 13px; font-family: var(--font-mono); font-size: 12px; }
+
+  /* ------------------------------------------------------------------ */
+  /* Toast                                                               */
+  /* ------------------------------------------------------------------ */
+  #toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px);
+    background: var(--panel-3); border: 1px solid var(--accent-line);
+    color: var(--text); padding: 10px 16px; border-radius: 999px;
+    font-size: 14px; opacity: 0; pointer-events: none;
+    transition: opacity 0.2s, transform 0.2s;
+    max-width: 90vw; text-align: center; z-index: 10;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (min-width: 560px) {
+    .connect-grid { flex-direction: row; }
+    .connect-grid .row { flex: 1; }
+    .btn-demo { width: auto; margin-top: 0; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="masthead">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 22 22" fill="none">
+          <path d="M1 11 H6 L8.5 4 L12 18 L14.5 8 L16.5 11 H21" stroke="#3dffa0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </span>
+      <div class="brand-text">
+        <h1>MCP Inspector</h1>
+        <span class="tagline">Postman for MCP servers · JSON-RPC 2.0</span>
+      </div>
+      <span id="status-pill" class="pill">Disconnected</span>
+    </div>
+    <svg class="signal-line" viewBox="0 0 720 18" preserveAspectRatio="none" aria-hidden="true">
+      <path class="trace" d="M0 9 H180 L198 3 L216 15 L234 9 H400 L418 2 L436 16 L454 9 H720"/>
+      <path class="pulse" d="M0 9 H180 L198 3 L216 15 L234 9 H400 L418 2 L436 16 L454 9 H720"/>
+    </svg>
+  </header>
+
+  <!-- Connect -->
+  <section class="panel">
+    <p class="panel-label">Connection</p>
+    <div class="connect-grid">
+      <div class="row" style="flex:2">
+        <input id="url-input" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+               placeholder="your-server.example/mcp" aria-label="MCP server URL">
+      </div>
+      <div class="row">
+        <select id="transport-select" aria-label="Transport">
+          <option value="auto" selected>Auto</option>
+          <option value="streamable">Streamable HTTP</option>
+          <option value="sse">SSE (legacy)</option>
+          <option value="demo">Demo server</option>
+        </select>
+        <button id="btn-connect" class="btn-primary" type="button">Connect</button>
+      </div>
+    </div>
+    <button id="btn-demo" class="btn-demo" type="button">
+      <svg width="12" height="14" viewBox="0 0 12 14" fill="none" aria-hidden="true"><path d="M1 1.5 L11 7 L1 12.5 Z" fill="currentColor"/></svg>
+      Try demo server — no setup
+    </button>
+    <div id="recents" class="chips" aria-label="Recent servers"></div>
+    <div id="connect-error" class="error-box" style="display:none"></div>
+  </section>
+
+  <!-- Server info -->
+  <section class="panel" id="server-card" style="display:none">
+    <p class="panel-label">Server</p>
+    <dl class="info-grid">
+      <dt>Name</dt><dd id="info-name">—</dd>
+      <dt>Version</dt><dd id="info-version">—</dd>
+      <dt>Protocol</dt><dd id="info-protocol">—</dd>
+      <dt>Session</dt><dd id="info-session">—</dd>
+    </dl>
+    <div id="info-caps" style="margin-top:10px"></div>
+    <div id="info-counts"></div>
+  </section>
+
+  <!-- First-run hero -->
+  <section class="panel hero" id="empty-state">
+    <p class="panel-label">First run</p>
+    <h2 class="hero-title">Plug into any<br>MCP server<span class="accent-word">.</span></h2>
+    <p class="muted">
+      List its tools, resources and prompts, call tools with a generated form,
+      and watch the raw JSON-RPC traffic on the wire. No account, no tracking —
+      nothing leaves your browser except requests to the server you connect to.
+    </p>
+    <svg class="handshake" viewBox="0 0 340 108" role="img" aria-label="Handshake diagram: client sends initialize, server replies; client lists tools, server answers; client calls a tool, server returns the result">
+      <defs>
+        <marker id="hs-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0 0 L8 4 L0 8 Z" fill="#3dffa0"/>
+        </marker>
+      </defs>
+      <rect class="hs-box" x="8" y="6" width="88" height="26" rx="6"/>
+      <text class="hs-label" x="52" y="23" text-anchor="middle">CLIENT</text>
+      <rect class="hs-box" x="244" y="6" width="88" height="26" rx="6"/>
+      <text class="hs-label" x="288" y="23" text-anchor="middle">SERVER</text>
+      <line class="hs-wire" x1="52" y1="32" x2="52" y2="102"/>
+      <line class="hs-wire" x1="288" y1="32" x2="288" y2="102"/>
+      <line class="hs-arrow" x1="100" y1="48" x2="236" y2="48" marker-end="url(#hs-arrow)"/>
+      <text class="hs-method" x="168" y="42" text-anchor="middle">initialize</text>
+      <line class="hs-arrow" x1="100" y1="74" x2="236" y2="74" marker-end="url(#hs-arrow)"/>
+      <text class="hs-method" x="168" y="68" text-anchor="middle">tools/list</text>
+      <line class="hs-arrow" x1="240" y1="100" x2="104" y2="100" marker-end="url(#hs-arrow)"/>
+      <text class="hs-method" x="172" y="94" text-anchor="middle">tools/call → result</text>
+    </svg>
+    <button id="btn-demo-2" class="btn-hero" type="button">
+      <svg width="13" height="15" viewBox="0 0 12 14" fill="none" aria-hidden="true"><path d="M1 1.5 L11 7 L1 12.5 Z" fill="currentColor"/></svg>
+      Try demo server
+    </button>
+    <p class="hero-note">5 tools · runs entirely in this page · nothing to install</p>
+    <p class="hero-foot">Real servers usually block browser requests (CORS). If a connection fails with a CORS message, run the tiny proxy in <code>server/proxy.js</code> (see README) or use a CORS-enabled server.</p>
+  </section>
+
+  <!-- Tabs -->
+  <section id="tabs-section" style="display:none">
+    <div class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="tools" type="button" role="tab">Tools</button>
+      <button class="tab-btn" data-tab="resources" type="button" role="tab">Resources</button>
+      <button class="tab-btn" data-tab="prompts" type="button" role="tab">Prompts</button>
+      <button class="tab-btn" data-tab="log" type="button" role="tab">Log <span class="badge" id="log-count">0</span></button>
+    </div>
+
+    <!-- Tools -->
+    <div class="tab-pane" id="tab-tools">
+      <input id="search-tools" class="search" type="text" placeholder="Search tools…" autocomplete="off">
+      <div class="workbench">
+        <div id="tools-list"></div>
+        <div class="panel detail" id="tool-detail" style="display:none">
+          <h3 id="tool-detail-name"></h3>
+          <p class="desc" id="tool-detail-desc"></p>
+          <details class="schema"><summary>Input schema (JSON)</summary><pre id="tool-schema"></pre></details>
+          <div id="tool-form-wrap"><div id="tool-form"></div></div>
+          <div id="tool-json-wrap" style="display:none">
+            <textarea id="tool-json" rows="6" spellcheck="false" placeholder='{"key": "value"}'></textarea>
+          </div>
+          <div class="actions">
+            <button id="btn-toggle-json" type="button">Raw JSON</button>
+            <button id="btn-call-tool" class="btn-primary" type="button">Call</button>
+          </div>
+          <div id="tool-result" style="display:none"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Resources -->
+    <div class="tab-pane" id="tab-resources" style="display:none">
+      <input id="search-resources" class="search" type="text" placeholder="Search resources…" autocomplete="off">
+      <div class="workbench">
+        <div id="resources-list"></div>
+        <div class="panel detail" id="resource-detail" style="display:none">
+          <h3 id="resource-detail-name"></h3>
+          <div id="resource-detail-body"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Prompts -->
+    <div class="tab-pane" id="tab-prompts" style="display:none">
+      <input id="search-prompts" class="search" type="text" placeholder="Search prompts…" autocomplete="off">
+      <div class="workbench">
+        <div id="prompts-list"></div>
+        <div class="panel detail" id="prompt-detail" style="display:none">
+          <h3 id="prompt-detail-name"></h3>
+          <p class="desc" id="prompt-detail-desc"></p>
+          <div id="prompt-form"></div>
+          <div class="actions">
+            <button id="btn-get-prompt" class="btn-primary" type="button">Get prompt</button>
+          </div>
+          <div id="prompt-result" style="display:none"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Log -->
+    <div class="tab-pane" id="tab-log" style="display:none">
+      <div class="log-actions">
+        <button id="btn-log-copy" class="mini-btn" type="button">Copy all</button>
+        <button id="btn-log-download" class="mini-btn" type="button">Download .json</button>
+        <button id="btn-log-clear" class="mini-btn" type="button">Clear</button>
+      </div>
+      <div id="log-list"></div>
+    </div>
+  </section>
+
+  <footer>
+    <svg class="foot-wave" width="120" height="14" viewBox="0 0 120 14" fill="none" aria-hidden="true">
+      <path d="M1 7 H22 L28 2 L36 12 L42 7 H78 L84 2 L92 12 L98 7 H119" stroke="#5d6d60" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <p>MCP Inspector v1.0 · Single file, no tracking, no external requests.<br>
+    Demo server runs in this page. Real servers need CORS enabled or the proxy.</p>
+  </footer>
+</div>
+
+<div id="toast" role="status"></div>
+
+<script>
+/* ============================================================================
+ * MCP Inspector — mcp-client.js
+ * ----------------------------------------------------------------------------
+ * Transport-agnostic MCP client (JSON-RPC 2.0) + built-in demo server.
+ *
+ * Works in the browser AND in Node (no DOM, no dependencies).
+ * - Browser:  <script> inlining defines window.MCP = { McpClient, ... }
+ * - Node:     module.exports = { McpClient, ... }
+ *
+ * Transports (all behind one interface):
+ *   StreamableHttpTransport  — current MCP spec (POST, JSON or SSE replies)
+ *   SseTransport             — legacy SSE transport (GET stream + POST endpoint)
+ *   DemoTransport            — in-process demo server (same code path as real)
+ *
+ * Every transport implements:
+ *   send(request) -> Promise<responseObject | null>
+ *     (null = notification accepted / HTTP 202 with no body)
+ *   getSessionId() -> string | null
+ *   close() -> void
+ * ========================================================================== */
+(function (root, factory) {
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.MCP = factory();
+  }
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------ */
+  /* Small helpers                                                       */
+  /* ------------------------------------------------------------------ */
+
+  function nowIso() { return new Date().toISOString(); }
+
+  function uuid() {
+    if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+      var r = (Math.random() * 16) | 0;
+      return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+    });
+  }
+
+  // Error type with a machine-readable code so the UI can explain it plainly.
+  // codes: NETWORK (fetch failed — usually CORS in a browser), HTTP, RPC,
+  // TIMEOUT, PROTOCOL.
+  function McpError(message, code, detail) {
+    var e = new Error(message);
+    e.name = 'McpError';
+    e.code = code || 'PROTOCOL';
+    if (detail !== undefined) e.detail = detail;
+    return e;
+  }
+
+  // A fetch() implementation: global fetch in browser / Node 18+.
+  function defaultFetch() {
+    if (typeof fetch !== 'undefined') return fetch;
+    throw McpError('No fetch() available in this environment', 'PROTOCOL');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* SSE parsing — incremental, works on streamed text chunks            */
+  /* ------------------------------------------------------------------ */
+
+  // Feed text chunks with push(chunk); returns any complete events parsed.
+  // Each event: { event: string|null, data: string, id: string|null }
+  function SseParser() {
+    this.buf = '';
+    this.current = { event: null, data: [], id: null };
+  }
+  SseParser.prototype.push = function (chunk) {
+    this.buf += chunk;
+    var out = [];
+    var idx;
+    while ((idx = this.buf.indexOf('\n')) !== -1) {
+      var line = this.buf.slice(0, idx).replace(/\r$/, '');
+      this.buf = this.buf.slice(idx + 1);
+      if (line === '') {
+        // Blank line = end of one event.
+        if (this.current.data.length > 0) {
+          out.push({
+            event: this.current.event,
+            data: this.current.data.join('\n'),
+            id: this.current.id
+          });
+        }
+        this.current = { event: null, data: [], id: null };
+      } else if (line.indexOf('event:') === 0) {
+        this.current.event = line.slice(6).trim();
+      } else if (line.indexOf('data:') === 0) {
+        // Per spec, "data:" may be followed by an optional single space.
+        var v = line.slice(5);
+        if (v.charAt(0) === ' ') v = v.slice(1);
+        this.current.data.push(v);
+      } else if (line.indexOf('id:') === 0) {
+        this.current.id = line.slice(3).trim();
+      }
+      // ":", "retry:" and unknown fields are ignored.
+    }
+    return out;
+  };
+
+  // Read a fetch Response body as SSE events, invoking onEvent for each.
+  // Resolves when the stream ends. Rejects on network error / abort.
+  function readSseStream(response, onEvent, signal) {
+    var reader = response.body.getReader();
+    var decoder = new TextDecoder();
+    var parser = new SseParser();
+    function pump() {
+      return reader.read().then(function (result) {
+        if (result.done) return;
+        var events = parser.push(decoder.decode(result.value, { stream: true }));
+        for (var i = 0; i < events.length; i++) onEvent(events[i]);
+        return pump();
+      });
+    }
+    return pump();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Streamable HTTP transport (current MCP spec)                        */
+  /* ------------------------------------------------------------------ */
+
+  function StreamableHttpTransport(url, opts) {
+    opts = opts || {};
+    this.url = url;
+    this.fetchFn = opts.fetchFn || defaultFetch();
+    this.sessionId = null;
+    this.extraHeaders = opts.headers || {};
+  }
+
+  StreamableHttpTransport.prototype.getSessionId = function () { return this.sessionId; };
+  StreamableHttpTransport.prototype.close = function () {};
+
+  StreamableHttpTransport.prototype.send = function (request, signal) {
+    var self = this;
+    var headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream'
+    };
+    if (self.sessionId) headers['Mcp-Session-Id'] = self.sessionId;
+    for (var k in self.extraHeaders) headers[k] = self.extraHeaders[k];
+
+    var fetchP;
+    try {
+      fetchP = self.fetchFn(self.url, {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify(request),
+        signal: signal
+      });
+    } catch (e) {
+      return Promise.reject(McpError('Network request failed: ' + e.message, 'NETWORK'));
+    }
+
+    return fetchP.then(function (res) {
+      var sid = null;
+      if (res.headers && typeof res.headers.get === 'function') {
+        sid = res.headers.get('mcp-session-id') || res.headers.get('Mcp-Session-Id');
+      }
+      if (sid) self.sessionId = sid;
+
+      if (res.status === 202) return null; // accepted, no body (notification)
+
+      if (!res.ok) {
+        var msg = 'HTTP ' + res.status + ' ' + (res.statusText || '');
+        return res.text().then(function (body) {
+          var detail = body ? body.slice(0, 500) : '';
+          throw McpError(msg, 'HTTP', detail);
+        }).catch(function (e) {
+          if (e instanceof Error && e.name === 'McpError') throw e;
+          throw McpError(msg, 'HTTP');
+        });
+      }
+
+      var ctype = '';
+      if (res.headers && typeof res.headers.get === 'function') {
+        ctype = (res.headers.get('content-type') || '').toLowerCase();
+      }
+
+      if (ctype.indexOf('text/event-stream') !== -1) {
+        // SSE stream of JSON-RPC messages; collect them, return the one
+        // matching this request id (or the last message if none matches).
+        var messages = [];
+        return readSseStream(res, function (ev) {
+          if (!ev.data) return;
+          try { messages.push(JSON.parse(ev.data)); } catch (e) { /* ignore */ }
+        }, signal).then(function () {
+          if (messages.length === 0) return null;
+          for (var i = 0; i < messages.length; i++) {
+            if (messages[i].id !== undefined && messages[i].id === request.id) return messages[i];
+          }
+          return messages[messages.length - 1];
+        });
+      }
+
+      // Plain JSON body: a single JSON-RPC message.
+      return res.json().then(function (data) { return data; });
+    }).catch(function (e) {
+      if (e && e.name === 'McpError') throw e;
+      if (e && e.name === 'AbortError') throw McpError('Request timed out', 'TIMEOUT');
+      throw McpError('Network request failed: ' + (e && e.message ? e.message : e), 'NETWORK');
+    });
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Legacy SSE transport                                                */
+  /* ------------------------------------------------------------------ */
+
+  function SseTransport(url, opts) {
+    opts = opts || {};
+    this.url = url;
+    this.fetchFn = opts.fetchFn || defaultFetch();
+    this.endpoint = null;      // resolved POST URL from the `endpoint` event
+    this.endpointPromise = null;
+    this.pending = {};         // id -> {resolve, reject}
+    this.onNotification = opts.onNotification || null;
+    this.onServerRequest = opts.onServerRequest || null;
+    this._closed = false;
+    this._reader = null;
+  }
+
+  SseTransport.prototype.getSessionId = function () { return null; };
+
+  SseTransport.prototype.close = function () {
+    this._closed = true;
+    if (this._reader) { try { this._reader.cancel(); } catch (e) { /* ignore */ } }
+    for (var id in this.pending) {
+      this.pending[id].reject(McpError('Transport closed', 'PROTOCOL'));
+    }
+    this.pending = {};
+  };
+
+  // Start the GET event stream; resolves once the `endpoint` event arrives.
+  SseTransport.prototype._ensureStream = function () {
+    var self = this;
+    if (self.endpointPromise) return self.endpointPromise;
+    self.endpointPromise = (function () {
+      var fetchP;
+      try {
+        fetchP = self.fetchFn(self.url, {
+          method: 'GET',
+          headers: { Accept: 'text/event-stream' }
+        });
+      } catch (e) {
+        return Promise.reject(McpError('Network request failed: ' + e.message, 'NETWORK'));
+      }
+      return fetchP.then(function (res) {
+        if (!res.ok) throw McpError('HTTP ' + res.status + ' ' + (res.statusText || ''), 'HTTP');
+        var parser = new SseParser();
+        var reader = res.body.getReader();
+        self._reader = reader;
+        var decoder = new TextDecoder();
+        function pump() {
+          if (self._closed) return Promise.resolve();
+          return reader.read().then(function (result) {
+            if (result.done) return;
+            var events = parser.push(decoder.decode(result.value, { stream: true }));
+            for (var i = 0; i < events.length; i++) self._handleEvent(events[i]);
+            return pump();
+          }).catch(function (e) {
+            if (self._closed) return;
+            // Stream broke: fail pending requests.
+            for (var id in self.pending) {
+              self.pending[id].reject(McpError('SSE stream ended: ' + e.message, 'NETWORK'));
+            }
+            self.pending = {};
+          });
+        }
+        pump();
+        // Wait for the endpoint event.
+        return new Promise(function (resolve, reject) {
+          var timer = setTimeout(function () {
+            reject(McpError('No endpoint event received from SSE stream', 'PROTOCOL'));
+          }, 30000);
+          var check = setInterval(function () {
+            if (self.endpoint) {
+              clearInterval(check);
+              clearTimeout(timer);
+              resolve();
+            }
+          }, 25);
+        });
+      }).catch(function (e) {
+        if (e && e.name === 'McpError') throw e;
+        throw McpError('Network request failed: ' + (e && e.message ? e.message : e), 'NETWORK');
+      });
+    })();
+    return self.endpointPromise;
+  };
+
+  SseTransport.prototype._handleEvent = function (ev) {
+    var self = this;
+    if (ev.event === 'endpoint' && ev.data) {
+      try {
+        // Endpoint may be relative — resolve against the base URL.
+        self.endpoint = new URL(ev.data.trim(), self.url).toString();
+      } catch (e) {
+        self.endpoint = ev.data.trim();
+      }
+      return;
+    }
+    if (!ev.data) return;
+    var msg;
+    try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    if (msg.id !== undefined && self.pending[msg.id]) {
+      var p = self.pending[msg.id];
+      delete self.pending[msg.id];
+      p.resolve(msg);
+    } else if (msg.method) {
+      // Server-initiated request: answer "Method not found" best-effort.
+      if (msg.id !== undefined && self.endpoint) {
+        var errResp = { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } };
+        self.fetchFn(self.endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+          body: JSON.stringify(errResp)
+        }).catch(function () { /* ignore */ });
+      }
+      if (self.onServerRequest) self.onServerRequest(msg);
+    } else if (self.onNotification) {
+      self.onNotification(msg);
+    }
+  };
+
+  SseTransport.prototype.send = function (request) {
+    var self = this;
+    return self._ensureStream().then(function () {
+      if (!self.endpoint) throw McpError('No endpoint from SSE stream', 'PROTOCOL');
+      if (request.id === undefined) {
+        // Notification: fire-and-forget POST.
+        return self.fetchFn(self.endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+          body: JSON.stringify(request)
+        }).then(function () { return null; });
+      }
+      var p = new Promise(function (resolve, reject) {
+        self.pending[request.id] = { resolve: resolve, reject: reject };
+      });
+      return self.fetchFn(self.endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify(request)
+      }).then(function (res) {
+        if (!res.ok) {
+          delete self.pending[request.id];
+          throw McpError('HTTP ' + res.status + ' ' + (res.statusText || ''), 'HTTP');
+        }
+        return p;
+      }).catch(function (e) {
+        delete self.pending[request.id];
+        if (e && e.name === 'McpError') throw e;
+        throw McpError('Network request failed: ' + (e && e.message ? e.message : e), 'NETWORK');
+      });
+    });
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Demo server — runs in-process, behind the same transport interface  */
+  /* ------------------------------------------------------------------ */
+
+  var DEMO_TOOLS = [
+    {
+      name: 'echo',
+      description: 'Echoes your message back.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          message: { type: 'string', description: 'The message to echo back.' }
+        },
+        required: ['message']
+      }
+    },
+    {
+      name: 'add',
+      description: 'Adds two numbers and returns the sum.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          a: { type: 'number', description: 'First number.' },
+          b: { type: 'number', description: 'Second number.' }
+        },
+        required: ['a', 'b']
+      }
+    },
+    {
+      name: 'current_time',
+      description: 'Returns the current date and time.',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'uuid',
+      description: 'Generates a random UUID (v4).',
+      inputSchema: { type: 'object', properties: {} }
+    },
+    {
+      name: 'greet',
+      description: 'Greets someone, in a style of your choosing.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Who to greet.' },
+          style: {
+            type: 'string',
+            enum: ['formal', 'casual', 'excited'],
+            description: 'Tone of the greeting.',
+            default: 'casual'
+          },
+          shout: { type: 'boolean', description: 'SHOUT THE GREETING.', default: false }
+        },
+        required: ['name']
+      }
+    }
+  ];
+
+  var DEMO_RESOURCES = [
+    { uri: 'demo://hello', name: 'Hello file', description: 'A short hello from the demo server.', mimeType: 'text/plain' },
+    { uri: 'demo://config', name: 'Server config', description: 'Demo server configuration as JSON.', mimeType: 'application/json' }
+  ];
+
+  var DEMO_PROMPTS = [
+    {
+      name: 'review-code',
+      description: 'Ask for a code review of a snippet.',
+      arguments: [
+        { name: 'language', description: 'Programming language.', required: false },
+        { name: 'focus', description: 'What to focus on.', required: false }
+      ]
+    },
+    {
+      name: 'summarize',
+      description: 'Summarize a piece of text.',
+      arguments: [
+        { name: 'text', description: 'Text to summarize.', required: true },
+        { name: 'maxSentences', description: 'Maximum sentences in the summary.', required: false }
+      ]
+    }
+  ];
+
+  function demoTextResult(text, extra) {
+    var r = { content: [{ type: 'text', text: text }] };
+    if (extra) for (var k in extra) r[k] = extra[k];
+    return r;
+  }
+
+  function handleDemoRequest(req) {
+    var method = req.method;
+    var p = req.params || {};
+
+    if (method === 'initialize') {
+      return {
+        protocolVersion: p.protocolVersion || '2025-06-18',
+        capabilities: { tools: {}, resources: {}, prompts: {} },
+        serverInfo: { name: 'Demo MCP Server', version: '1.0.0' }
+      };
+    }
+    if (method === 'notifications/initialized' || method.indexOf('notifications/') === 0) {
+      return null; // notifications get no response
+    }
+    if (method === 'tools/list') return { tools: DEMO_TOOLS };
+    if (method === 'resources/list') return { resources: DEMO_RESOURCES };
+    if (method === 'prompts/list') return { prompts: DEMO_PROMPTS };
+
+    if (method === 'tools/call') {
+      var name = p.name;
+      var args = p.arguments || {};
+      if (name === 'echo') {
+        if (typeof args.message !== 'string') {
+          throw { code: -32602, message: 'Invalid params: "message" (string) is required.' };
+        }
+        return demoTextResult('Echo: ' + args.message);
+      }
+      if (name === 'add') {
+        if (typeof args.a !== 'number' || typeof args.b !== 'number') {
+          throw { code: -32602, message: 'Invalid params: "a" and "b" (numbers) are required.' };
+        }
+        var sum = args.a + args.b;
+        return demoTextResult(args.a + ' + ' + args.b + ' = ' + sum, {
+          structuredContent: { a: args.a, b: args.b, sum: sum }
+        });
+      }
+      if (name === 'current_time') {
+        return demoTextResult('Current time: ' + new Date().toISOString());
+      }
+      if (name === 'uuid') {
+        return demoTextResult('Generated UUID: ' + uuid());
+      }
+      if (name === 'greet') {
+        if (typeof args.name !== 'string') {
+          throw { code: -32602, message: 'Invalid params: "name" (string) is required.' };
+        }
+        var style = args.style || 'casual';
+        var text;
+        if (style === 'formal') text = 'Good day, ' + args.name + '. It is a pleasure to make your acquaintance.';
+        else if (style === 'excited') text = 'Hey ' + args.name + '!!! Great to see you!!!';
+        else text = 'Hey ' + args.name + ', how is it going?';
+        if (args.shout) text = text.toUpperCase();
+        return demoTextResult(text);
+      }
+      throw { code: -32602, message: 'Unknown tool: ' + name };
+    }
+
+    if (method === 'resources/read') {
+      if (p.uri === 'demo://hello') {
+        return { contents: [{ uri: p.uri, mimeType: 'text/plain', text: 'Hello from the demo MCP server!\n\nThis resource was read over the MCP protocol.' }] };
+      }
+      if (p.uri === 'demo://config') {
+        return { contents: [{ uri: p.uri, mimeType: 'application/json', text: JSON.stringify({ server: 'demo', version: '1.0.0', features: ['tools', 'resources', 'prompts'] }, null, 2) }] };
+      }
+      throw { code: -32602, message: 'Unknown resource: ' + p.uri };
+    }
+
+    if (method === 'prompts/get') {
+      if (p.name === 'review-code') {
+        var lang = (p.arguments && p.arguments.language) || 'your language';
+        var focus = (p.arguments && p.arguments.focus) || 'general quality';
+        return { messages: [{ role: 'user', content: { type: 'text', text: 'Please review this ' + lang + ' code, focusing on ' + focus + '. Point out bugs, suggest improvements, and explain your reasoning.' } }] };
+      }
+      if (p.name === 'summarize') {
+        var text = (p.arguments && p.arguments.text) || '';
+        var max = (p.arguments && p.arguments.maxSentences) || 3;
+        return { messages: [{ role: 'user', content: { type: 'text', text: 'Summarize the following text in at most ' + max + ' sentences:\n\n' + text } }] };
+      }
+      throw { code: -32602, message: 'Unknown prompt: ' + p.name };
+    }
+
+    throw { code: -32601, message: 'Method not found: ' + method };
+  }
+
+  function DemoTransport(opts) {
+    opts = opts || {};
+    this.delayMs = opts.delayMs !== undefined ? opts.delayMs : 40;
+    this.sessionId = 'demo-session-1';
+  }
+  DemoTransport.prototype.getSessionId = function () { return this.sessionId; };
+  DemoTransport.prototype.close = function () {};
+
+  DemoTransport.prototype.send = function (request) {
+    var self = this;
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        if (request.id === undefined) {
+          try { handleDemoRequest(request); } catch (e) { /* notifications: ignore */ }
+          resolve(null);
+          return;
+        }
+        var response = { jsonrpc: '2.0', id: request.id };
+        try {
+          var result = handleDemoRequest(request);
+          response.result = result;
+        } catch (e) {
+          response.error = {
+            code: (e && e.code) || -32603,
+            message: (e && e.message) || 'Internal error'
+          };
+        }
+        resolve(response);
+      }, self.delayMs);
+    });
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* McpClient                                                           */
+  /* ------------------------------------------------------------------ */
+
+  var PROTOCOL_VERSIONS = ['2025-06-18', '2024-11-05'];
+
+  function McpClient(opts) {
+    opts = opts || {};
+    this.timeoutMs = opts.timeoutMs || 30000;
+    this.onLog = opts.onLog || null;
+    this.transport = null;
+    this.nextId = 1;
+    this.connected = false;
+    this.serverInfo = null;
+    this.protocolVersion = null;
+    this.capabilities = null;
+    this.sessionId = null;
+    this.tools = [];
+    this.resources = [];
+    this.prompts = [];
+  }
+
+  McpClient.prototype._log = function (dir, method, payload) {
+    if (this.onLog) {
+      try { this.onLog({ ts: nowIso(), dir: dir, method: method, payload: payload }); } catch (e) { /* ignore */ }
+    }
+  };
+
+  McpClient.prototype._withTimeout = function (promise, ms) {
+    var timeoutMs = ms || this.timeoutMs;
+    var timer;
+    var timeoutP = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        reject(McpError('Request timed out after ' + timeoutMs + 'ms', 'TIMEOUT'));
+      }, timeoutMs);
+    });
+    return Promise.race([promise, timeoutP]).then(function (v) {
+      clearTimeout(timer);
+      return v;
+    }, function (e) {
+      clearTimeout(timer);
+      throw e;
+    });
+  };
+
+  // Low-level JSON-RPC request. Returns the `result` (or null for a
+  // notification / 202). Throws McpError on transport or JSON-RPC errors.
+  McpClient.prototype.request = function (method, params, opts) {
+    opts = opts || {};
+    var self = this;
+    if (!self.transport) throw McpError('Not connected', 'PROTOCOL');
+    var id = self.nextId++;
+    var req = { jsonrpc: '2.0', id: id, method: method };
+    if (params !== undefined) req.params = params;
+
+    self._log('out', method, req);
+
+    var controller = null;
+    var signal = null;
+    if (typeof AbortController !== 'undefined') {
+      controller = new AbortController();
+      signal = controller.signal;
+    }
+    var sendP = self.transport.send(req, signal);
+    var timed = self._withTimeout(sendP, opts.timeoutMs);
+    if (controller) {
+      timed.then(function () { /* done */ }, function () { try { controller.abort(); } catch (e) { /* ignore */ } });
+    }
+
+    return timed.then(function (resp) {
+      if (resp === null || resp === undefined) return null; // notification / 202
+      self._log('in', method, resp);
+      if (resp.error) {
+        throw McpError(
+          'Server error (' + resp.error.code + '): ' + resp.error.message,
+          'RPC', resp.error
+        );
+      }
+      return resp.result !== undefined ? resp.result : resp;
+    });
+  };
+
+  // Fire-and-forget notification (no id, no response expected).
+  McpClient.prototype.notify = function (method, params) {
+    var self = this;
+    if (!self.transport) return Promise.resolve();
+    var req = { jsonrpc: '2.0', method: method };
+    if (params !== undefined) req.params = params;
+    self._log('out', method, req);
+    return Promise.resolve(self.transport.send(req)).then(function () { return null; })
+      .catch(function () { return null; }); // notifications never fail the flow
+  };
+
+  McpClient.prototype.connect = function (transport) {
+    var self = this;
+    self.transport = transport;
+    self.connected = false;
+
+    var lastErr = null;
+    var chain = Promise.resolve();
+    var initResult = null;
+    var usedVersion = null;
+
+    PROTOCOL_VERSIONS.forEach(function (ver) {
+      chain = chain.then(function () {
+        if (initResult) return;
+        return self.request('initialize', {
+          protocolVersion: ver,
+          capabilities: {},
+          clientInfo: { name: 'MCP Inspector', version: '1.0.0' }
+        }).then(function (res) {
+          initResult = res;
+          usedVersion = ver;
+        }).catch(function (e) {
+          lastErr = e;
+          // Try the next protocol version on any initialize failure.
+        });
+      });
+    });
+
+    return chain.then(function () {
+      if (!initResult) {
+        throw lastErr || McpError('Initialize failed', 'PROTOCOL');
+      }
+      self.protocolVersion = (initResult && initResult.protocolVersion) || usedVersion;
+      self.capabilities = initResult.capabilities || {};
+      self.serverInfo = initResult.serverInfo || { name: 'Unknown server' };
+      self.sessionId = transport.getSessionId ? transport.getSessionId() : null;
+
+      return self.notify('notifications/initialized').then(function () {
+        // Capability discovery: each list is best-effort — a server that
+        // does not implement a list returns "Method not found"; treat as empty.
+        function listOrEmpty(method, key) {
+          return self.request(method, {}).then(function (res) {
+            return (res && res[key]) || [];
+          }).catch(function () { return []; });
+        }
+        return Promise.all([
+          listOrEmpty('tools/list', 'tools'),
+          listOrEmpty('resources/list', 'resources'),
+          listOrEmpty('prompts/list', 'prompts')
+        ]);
+      }).then(function (lists) {
+        self.tools = lists[0];
+        self.resources = lists[1];
+        self.prompts = lists[2];
+        self.connected = true;
+        return {
+          serverInfo: self.serverInfo,
+          protocolVersion: self.protocolVersion,
+          capabilities: self.capabilities,
+          sessionId: self.sessionId,
+          tools: self.tools,
+          resources: self.resources,
+          prompts: self.prompts
+        };
+      });
+    });
+  };
+
+  McpClient.prototype.disconnect = function () {
+    if (this.transport && this.transport.close) {
+      try { this.transport.close(); } catch (e) { /* ignore */ }
+    }
+    this.transport = null;
+    this.connected = false;
+    this.serverInfo = null;
+    this.tools = [];
+    this.resources = [];
+    this.prompts = [];
+  };
+
+  McpClient.prototype.callTool = function (name, args) {
+    return this.request('tools/call', { name: name, arguments: args || {} });
+  };
+
+  McpClient.prototype.readResource = function (uri) {
+    return this.request('resources/read', { uri: uri });
+  };
+
+  McpClient.prototype.getPrompt = function (name, args) {
+    return this.request('prompts/get', { name: name, arguments: args || {} });
+  };
+
+  // Friendly one-line explanation for a transport failure, for the UI.
+  function explainError(e) {
+    if (!e) return 'Unknown error';
+    if (e.code === 'NETWORK') {
+      return 'This server blocked the browser request (CORS) — use the built-in proxy (see README) or a CORS-enabled server.';
+    }
+    if (e.code === 'TIMEOUT') return 'Request timed out after 30s — the server may be slow or unreachable.';
+    if (e.code === 'HTTP') return 'Server returned an HTTP error: ' + e.message + (e.detail ? ' — ' + e.detail : '');
+    if (e.code === 'RPC') return e.message;
+    return e.message || String(e);
+  }
+
+  return {
+    McpClient: McpClient,
+    McpError: McpError,
+    StreamableHttpTransport: StreamableHttpTransport,
+    SseTransport: SseTransport,
+    DemoTransport: DemoTransport,
+    explainError: explainError,
+    SseParser: SseParser,
+    PROTOCOL_VERSIONS: PROTOCOL_VERSIONS
+  };
+});
+
+</script>
+<script>
+/* ============================================================================
+ * MCP Inspector — app.js (browser UI)
+ * ----------------------------------------------------------------------------
+ * Depends on window.MCP (from mcp-client.js). No other dependencies.
+ * All state lives here; the client (mcp-client.js) knows nothing about DOM.
+ * ========================================================================== */
+(function () {
+  'use strict';
+
+  var MCP = window.MCP;
+  var $ = function (sel) { return document.querySelector(sel); };
+  var $$ = function (sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); };
+
+  var RECENTS_KEY = 'mcp-inspector-recent';
+  var MAX_RECENTS = 8;
+
+  var state = {
+    client: null,
+    connecting: false,
+    activeTab: 'tools',
+    logEntries: [],
+    selectedTool: null,
+    selectedPrompt: null,
+    toolForm: null,      // { getValues, setValues }
+    toolRawMode: false,
+    promptForm: null,
+    lastToolResult: null
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Helpers                                                             */
+  /* ------------------------------------------------------------------ */
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function el(tag, cls, html) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (html !== undefined) e.innerHTML = html;
+    return e;
+  }
+
+  function timeStr(iso) {
+    try { return new Date(iso).toLocaleTimeString([], { hour12: false }); } catch (e) { return iso; }
+  }
+
+  function copyText(text, btn) {
+    function done() {
+      if (!btn) return;
+      var old = btn.textContent;
+      btn.textContent = 'Copied';
+      setTimeout(function () { btn.textContent = old; }, 1200);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+    } else { fallbackCopy(text); done(); }
+  }
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) { /* ignore */ }
+    document.body.removeChild(ta);
+  }
+
+  function toast(msg) {
+    var t = $('#toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(t._timer);
+    t._timer = setTimeout(function () { t.classList.remove('show'); }, 2600);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Connection status                                                   */
+  /* ------------------------------------------------------------------ */
+
+  function setStatus(mode, label) {
+    var pill = $('#status-pill');
+    pill.className = 'pill ' + mode;
+    pill.textContent = label;
+    $('#btn-connect').textContent = (mode === 'connected') ? 'Disconnect' : 'Connect';
+    $('#server-card').style.display = (mode === 'connected') ? 'block' : 'none';
+    $('#tabs-section').style.display = (mode === 'connected') ? 'block' : 'none';
+    if (mode !== 'connected') {
+      $('#empty-state').style.display = 'block';
+    } else {
+      $('#empty-state').style.display = 'none';
+    }
+  }
+
+  function setConnecting(b) {
+    state.connecting = b;
+    $('#btn-connect').disabled = b;
+    $('#btn-demo').disabled = b;
+    var demo2 = $('#btn-demo-2');
+    if (demo2) demo2.disabled = b;
+    if (b) setStatus('connecting', 'Connecting…');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Recent servers (localStorage)                                       */
+  /* ------------------------------------------------------------------ */
+
+  function loadRecents() {
+    try { return JSON.parse(localStorage.getItem(RECENTS_KEY) || '[]'); } catch (e) { return []; }
+  }
+  function saveRecent(url, transport) {
+    if (!url) return;
+    var list = loadRecents().filter(function (r) { return r.url !== url; });
+    list.unshift({ url: url, transport: transport, ts: Date.now() });
+    try { localStorage.setItem(RECENTS_KEY, JSON.stringify(list.slice(0, MAX_RECENTS))); } catch (e) { /* ignore */ }
+  }
+  function renderRecents() {
+    var list = loadRecents();
+    var wrap = $('#recents');
+    wrap.innerHTML = '';
+    if (!list.length) { wrap.style.display = 'none'; return; }
+    wrap.style.display = 'flex';
+    list.forEach(function (r) {
+      var chip = el('button', 'chip', escapeHtml(r.url));
+      chip.type = 'button';
+      chip.title = r.transport;
+      chip.addEventListener('click', function () {
+        $('#url-input').value = r.url;
+        $('#transport-select').value = r.transport || 'auto';
+      });
+      wrap.appendChild(chip);
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Log                                                                 */
+  /* ------------------------------------------------------------------ */
+
+  function onLog(entry) {
+    state.logEntries.push(entry);
+    if (state.activeTab === 'log') renderLog();
+    var count = $('#log-count');
+    if (count) count.textContent = state.logEntries.length;
+  }
+
+  function renderLog() {
+    var list = $('#log-list');
+    list.innerHTML = '';
+    if (!state.logEntries.length) {
+      list.innerHTML = '<p class="muted">No messages yet. Connect to a server and the full JSON-RPC transcript appears here.</p>';
+      return;
+    }
+    state.logEntries.forEach(function (entry, i) {
+      var row = el('div', 'log-row');
+      var head = el('div', 'log-head');
+      var arrow = entry.dir === 'out' ? '→' : '←';
+      head.innerHTML =
+        '<span class="log-time">' + escapeHtml(timeStr(entry.ts)) + '</span>' +
+        '<span class="log-dir ' + (entry.dir === 'out' ? 'out' : 'in') + '">' + arrow + '</span>' +
+        '<span class="log-method">' + escapeHtml(entry.method || '') + '</span>';
+      var copyBtn = el('button', 'mini-btn', 'Copy');
+      copyBtn.type = 'button';
+      copyBtn.addEventListener('click', function () { copyText(JSON.stringify(entry.payload, null, 2), copyBtn); });
+      head.appendChild(copyBtn);
+      row.appendChild(head);
+      var det = document.createElement('details');
+      det.className = 'log-details';
+      var sum = document.createElement('summary');
+      sum.textContent = entry.dir === 'out' ? 'Request JSON' : 'Response JSON';
+      det.appendChild(sum);
+      var pre = document.createElement('pre');
+      pre.textContent = JSON.stringify(entry.payload, null, 2);
+      det.appendChild(pre);
+      row.appendChild(det);
+      list.appendChild(row);
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Form generator — JSON Schema -> form, and back                      */
+  /* ------------------------------------------------------------------ */
+
+  // Build a form for an object schema into `container`.
+  // Returns { getValues(): object, setValues(obj): void }.
+  function buildForm(schema, container) {
+    container.innerHTML = '';
+    var fields = []; // {name, type, input/inputs, enumValues}
+    var props = (schema && schema.properties) || {};
+    var required = (schema && schema.required) || [];
+    var names = Object.keys(props);
+
+    if (!names.length) {
+      container.innerHTML = '<p class="muted">This takes no arguments.</p>';
+      return {
+        getValues: function () { return {}; },
+        setValues: function () {}
+      };
+    }
+
+    names.forEach(function (name) {
+      var def = props[name] || {};
+      var type = def.type || 'string';
+      var isReq = required.indexOf(name) !== -1;
+      var wrap = el('div', 'field');
+      var label = el('label');
+      label.innerHTML = escapeHtml(name) + (isReq ? ' <span class="req">*</span>' : '') +
+        (def.description ? ' <span class="field-desc">' + escapeHtml(def.description) + '</span>' : '');
+      wrap.appendChild(label);
+
+      var input;
+      if (def.enum && def.enum.length) {
+        input = document.createElement('select');
+        def.enum.forEach(function (v) {
+          var opt = document.createElement('option');
+          opt.value = v; opt.textContent = v;
+          input.appendChild(opt);
+        });
+        if (def.default !== undefined) input.value = String(def.default);
+      } else if (type === 'boolean') {
+        input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = def.default === true;
+        wrap.classList.add('field-check');
+      } else if (type === 'integer' || type === 'number') {
+        input = document.createElement('input');
+        input.type = 'number';
+        input.step = type === 'integer' ? '1' : 'any';
+        input.placeholder = type;
+        if (def.default !== undefined) input.value = def.default;
+      } else if (type === 'array' || type === 'object') {
+        input = document.createElement('textarea');
+        input.rows = 3;
+        input.placeholder = type === 'array' ? 'JSON array, e.g. ["a", "b"]' : 'JSON object, e.g. {"key": "value"}';
+        if (def.default !== undefined) input.value = JSON.stringify(def.default);
+        input.dataset.jsonType = type;
+      } else {
+        input = document.createElement('input');
+        input.type = 'text';
+        input.placeholder = 'string';
+        if (def.default !== undefined) input.value = def.default;
+      }
+      input.dataset.fieldName = name;
+      input.dataset.fieldType = type;
+      input.dataset.fieldEnum = (def.enum && def.enum.length) ? '1' : '';
+      wrap.appendChild(input);
+      container.appendChild(wrap);
+      fields.push({ name: name, type: type, input: input, required: isReq });
+    });
+
+    function getValues() {
+      var out = {};
+      var errors = [];
+      fields.forEach(function (f) {
+        var v;
+        if (f.type === 'boolean') {
+          v = f.input.checked;
+        } else if (f.type === 'integer') {
+          var raw = f.input.value.trim();
+          if (raw === '') return;
+          v = parseInt(raw, 10);
+          if (isNaN(v)) errors.push(f.name + ' must be an integer');
+        } else if (f.type === 'number') {
+          var rawN = f.input.value.trim();
+          if (rawN === '') return;
+          v = parseFloat(rawN);
+          if (isNaN(v)) errors.push(f.name + ' must be a number');
+        } else if (f.type === 'array' || f.type === 'object') {
+          var rawJ = f.input.value.trim();
+          if (rawJ === '') return;
+          try { v = JSON.parse(rawJ); } catch (e) { errors.push(f.name + ': invalid JSON'); }
+        } else {
+          v = f.input.value;
+          if (v === '' && !f.required) return;
+        }
+        out[f.name] = v;
+      });
+      if (errors.length) throw new Error(errors.join('; '));
+      return out;
+    }
+
+    function setValues(obj) {
+      obj = obj || {};
+      fields.forEach(function (f) {
+        var v = obj[f.name];
+        if (v === undefined) return;
+        if (f.type === 'boolean') f.input.checked = !!v;
+        else if (f.type === 'array' || f.type === 'object') f.input.value = JSON.stringify(v);
+        else f.input.value = String(v);
+      });
+    }
+
+    return { getValues: getValues, setValues: setValues };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Tools tab                                                           */
+  /* ------------------------------------------------------------------ */
+
+  function renderTools(filter) {
+    var list = $('#tools-list');
+    var tools = (state.client ? state.client.tools : []) || [];
+    var q = (filter || '').toLowerCase();
+    var shown = tools.filter(function (t) {
+      return !q || t.name.toLowerCase().indexOf(q) !== -1 ||
+        (t.description || '').toLowerCase().indexOf(q) !== -1;
+    });
+    list.innerHTML = '';
+    $('#tool-detail').style.display = 'none';
+    state.selectedTool = null;
+    if (!tools.length) {
+      list.innerHTML = '<p class="muted">This server exposes no tools.</p>';
+      return;
+    }
+    if (!shown.length) {
+      list.innerHTML = '<p class="muted">No tools match "' + escapeHtml(filter) + '".</p>';
+      return;
+    }
+    shown.forEach(function (t) {
+      var row = el('button', 'item-row');
+      row.type = 'button';
+      row.innerHTML = '<span class="item-name">' + escapeHtml(t.name) + '</span>' +
+        '<span class="item-desc">' + escapeHtml(t.description || '') + '</span>';
+      row.addEventListener('click', function () { selectTool(t); });
+      list.appendChild(row);
+    });
+  }
+
+  function selectTool(tool) {
+    state.selectedTool = tool;
+    $$('#tools-list .item-row').forEach(function (r) { r.classList.remove('active'); });
+    var detail = $('#tool-detail');
+    detail.style.display = 'block';
+    $('#tool-detail-name').textContent = tool.name;
+    $('#tool-detail-desc').textContent = tool.description || 'No description.';
+    var schema = tool.inputSchema || { type: 'object', properties: {} };
+    $('#tool-schema').textContent = JSON.stringify(schema, null, 2);
+    state.toolRawMode = false;
+    $('#tool-form-wrap').style.display = 'block';
+    $('#tool-json-wrap').style.display = 'none';
+    $('#btn-toggle-json').textContent = 'Raw JSON';
+    state.toolForm = buildForm(schema, $('#tool-form'));
+    $('#tool-json').value = '{}';
+    $('#tool-result').style.display = 'none';
+    detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function currentToolArgs() {
+    if (state.toolRawMode) {
+      var raw = $('#tool-json').value.trim();
+      if (!raw) return {};
+      try { return JSON.parse(raw); } catch (e) { throw new Error('Invalid JSON: ' + e.message); }
+    }
+    return state.toolForm.getValues();
+  }
+
+  function callSelectedTool() {
+    var tool = state.selectedTool;
+    if (!tool || !state.client) return;
+    var args;
+    try { args = currentToolArgs(); } catch (e) { toast(e.message); return; }
+    var btn = $('#btn-call-tool');
+    btn.disabled = true;
+    btn.textContent = 'Calling…';
+    var resultBox = $('#tool-result');
+    resultBox.style.display = 'block';
+    resultBox.innerHTML = '<p class="muted">Calling ' + escapeHtml(tool.name) + '…</p>';
+    state.client.callTool(tool.name, args).then(function (res) {
+      state.lastToolResult = res;
+      renderToolResult(res);
+    }).catch(function (e) {
+      resultBox.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e)) + '</div>';
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = 'Call';
+    });
+  }
+
+  function renderToolResult(res) {
+    var box = $('#tool-result');
+    box.innerHTML = '';
+    var isError = res && res.isError === true;
+    var head = el('div', 'result-head');
+    head.innerHTML = '<span class="result-title">' + (isError ? 'Tool returned an error' : 'Result') + '</span>';
+    var copyBtn = el('button', 'mini-btn', 'Copy JSON');
+    copyBtn.type = 'button';
+    copyBtn.addEventListener('click', function () { copyText(JSON.stringify(res, null, 2), copyBtn); });
+    head.appendChild(copyBtn);
+    box.appendChild(head);
+
+    var texts = [];
+    if (res && Array.isArray(res.content)) {
+      res.content.forEach(function (c) {
+        if (c.type === 'text' && c.text) texts.push(c.text);
+        else if (c.type === 'resource' && c.resource && c.resource.text) texts.push(c.resource.text);
+        else texts.push(JSON.stringify(c));
+      });
+    }
+    if (texts.length) {
+      var pre = document.createElement('pre');
+      pre.className = 'result-text' + (isError ? ' is-error' : '');
+      pre.textContent = texts.join('\n');
+      box.appendChild(pre);
+    }
+    if (res && res.structuredContent !== undefined) {
+      var label = el('div', 'result-sub', 'structuredContent');
+      box.appendChild(label);
+      var sp = document.createElement('pre');
+      sp.className = 'result-json';
+      sp.textContent = JSON.stringify(res.structuredContent, null, 2);
+      box.appendChild(sp);
+    }
+    if (!texts.length && res && res.structuredContent === undefined) {
+      var raw = document.createElement('pre');
+      raw.className = 'result-json';
+      raw.textContent = JSON.stringify(res, null, 2);
+      box.appendChild(raw);
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Resources tab                                                       */
+  /* ------------------------------------------------------------------ */
+
+  function renderResources(filter) {
+    var list = $('#resources-list');
+    var resources = (state.client ? state.client.resources : []) || [];
+    var q = (filter || '').toLowerCase();
+    var shown = resources.filter(function (r) {
+      return !q || r.uri.toLowerCase().indexOf(q) !== -1 ||
+        (r.name || '').toLowerCase().indexOf(q) !== -1;
+    });
+    list.innerHTML = '';
+    $('#resource-detail').style.display = 'none';
+    if (!resources.length) {
+      list.innerHTML = '<p class="muted">This server exposes no resources.</p>';
+      return;
+    }
+    if (!shown.length) {
+      list.innerHTML = '<p class="muted">No resources match "' + escapeHtml(filter) + '".</p>';
+      return;
+    }
+    shown.forEach(function (r) {
+      var row = el('button', 'item-row');
+      row.type = 'button';
+      row.innerHTML = '<span class="item-name">' + escapeHtml(r.name || r.uri) + '</span>' +
+        '<span class="item-desc">' + escapeHtml(r.uri) + (r.mimeType ? ' · ' + escapeHtml(r.mimeType) : '') + '</span>';
+      row.addEventListener('click', function () { readResource(r); });
+      list.appendChild(row);
+    });
+  }
+
+  function readResource(r) {
+    var detail = $('#resource-detail');
+    detail.style.display = 'block';
+    $('#resource-detail-name').textContent = r.uri;
+    var body = $('#resource-detail-body');
+    body.innerHTML = '<p class="muted">Reading…</p>';
+    detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    state.client.readResource(r.uri).then(function (res) {
+      body.innerHTML = '';
+      var contents = (res && res.contents) || [];
+      if (!contents.length) {
+        body.innerHTML = '<p class="muted">Resource returned no content.</p>';
+        return;
+      }
+      contents.forEach(function (c) {
+        var head = el('div', 'result-sub', escapeHtml(c.uri || r.uri) + (c.mimeType ? ' · ' + escapeHtml(c.mimeType) : ''));
+        body.appendChild(head);
+        var pre = document.createElement('pre');
+        pre.className = 'result-text';
+        pre.textContent = c.text !== undefined ? c.text : JSON.stringify(c, null, 2);
+        body.appendChild(pre);
+      });
+      var copyBtn = el('button', 'mini-btn', 'Copy content');
+      copyBtn.type = 'button';
+      copyBtn.addEventListener('click', function () {
+        copyText(contents.map(function (c) { return c.text || ''; }).join('\n'), copyBtn);
+      });
+      body.appendChild(copyBtn);
+    }).catch(function (e) {
+      body.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e)) + '</div>';
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Prompts tab                                                         */
+  /* ------------------------------------------------------------------ */
+
+  function renderPrompts(filter) {
+    var list = $('#prompts-list');
+    var prompts = (state.client ? state.client.prompts : []) || [];
+    var q = (filter || '').toLowerCase();
+    var shown = prompts.filter(function (p) {
+      return !q || p.name.toLowerCase().indexOf(q) !== -1 ||
+        (p.description || '').toLowerCase().indexOf(q) !== -1;
+    });
+    list.innerHTML = '';
+    $('#prompt-detail').style.display = 'none';
+    state.selectedPrompt = null;
+    if (!prompts.length) {
+      list.innerHTML = '<p class="muted">This server exposes no prompts.</p>';
+      return;
+    }
+    if (!shown.length) {
+      list.innerHTML = '<p class="muted">No prompts match "' + escapeHtml(filter) + '".</p>';
+      return;
+    }
+    shown.forEach(function (p) {
+      var row = el('button', 'item-row');
+      row.type = 'button';
+      row.innerHTML = '<span class="item-name">' + escapeHtml(p.name) + '</span>' +
+        '<span class="item-desc">' + escapeHtml(p.description || '') + '</span>';
+      row.addEventListener('click', function () { selectPrompt(p); });
+      list.appendChild(row);
+    });
+  }
+
+  function selectPrompt(p) {
+    state.selectedPrompt = p;
+    var detail = $('#prompt-detail');
+    detail.style.display = 'block';
+    $('#prompt-detail-name').textContent = p.name;
+    $('#prompt-detail-desc').textContent = p.description || 'No description.';
+    // Build a schema from the prompt's declared arguments.
+    var schema = { type: 'object', properties: {}, required: [] };
+    (p.arguments || []).forEach(function (a) {
+      schema.properties[a.name] = { type: 'string', description: a.description || '' };
+      if (a.required) schema.required.push(a.name);
+    });
+    state.promptForm = buildForm(schema, $('#prompt-form'));
+    $('#prompt-result').style.display = 'none';
+    detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function getSelectedPrompt() {
+    var p = state.selectedPrompt;
+    if (!p || !state.client) return;
+    var args;
+    try { args = state.promptForm.getValues(); } catch (e) { toast(e.message); return; }
+    var btn = $('#btn-get-prompt');
+    btn.disabled = true;
+    btn.textContent = 'Getting…';
+    var box = $('#prompt-result');
+    box.style.display = 'block';
+    box.innerHTML = '<p class="muted">Getting prompt…</p>';
+    state.client.getPrompt(p.name, args).then(function (res) {
+      box.innerHTML = '';
+      var msgs = (res && res.messages) || [];
+      if (!msgs.length) {
+        box.innerHTML = '<p class="muted">Prompt returned no messages.</p>';
+        return;
+      }
+      msgs.forEach(function (m) {
+        var role = el('div', 'result-sub', escapeHtml(m.role || 'user'));
+        box.appendChild(role);
+        var pre = document.createElement('pre');
+        pre.className = 'result-text';
+        var c = m.content;
+        pre.textContent = (c && c.text) ? c.text : JSON.stringify(c, null, 2);
+        box.appendChild(pre);
+      });
+    }).catch(function (e) {
+      box.innerHTML = '<div class="error-box">' + escapeHtml(MCP.explainError(e)) + '</div>';
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = 'Get prompt';
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Server info card                                                    */
+  /* ------------------------------------------------------------------ */
+
+  function renderServerInfo(info) {
+    $('#info-name').textContent = (info.serverInfo && info.serverInfo.name) || 'Unknown server';
+    $('#info-version').textContent = (info.serverInfo && info.serverInfo.version) || '—';
+    $('#info-protocol').textContent = info.protocolVersion || '—';
+    $('#info-session').textContent = info.sessionId || '—';
+    var caps = $('#info-caps');
+    caps.innerHTML = '';
+    var capObj = info.capabilities || {};
+    var names = Object.keys(capObj);
+    if (!names.length) {
+      caps.innerHTML = '<span class="cap-chip">no capabilities reported</span>';
+    } else {
+      names.forEach(function (n) {
+        caps.appendChild(el('span', 'cap-chip', escapeHtml(n)));
+      });
+    }
+    $('#info-counts').textContent =
+      (info.tools ? info.tools.length : 0) + ' tools · ' +
+      (info.resources ? info.resources.length : 0) + ' resources · ' +
+      (info.prompts ? info.prompts.length : 0) + ' prompts';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Connect / disconnect                                                */
+  /* ------------------------------------------------------------------ */
+
+  function makeTransport(kind, url) {
+    if (kind === 'demo') return new MCP.DemoTransport();
+    if (kind === 'sse') return new MCP.SseTransport(url);
+    return new MCP.StreamableHttpTransport(url);
+  }
+
+  function connectWith(kind, url) {
+    if (state.connecting) return;
+    if (kind !== 'demo' && !url) { toast('Enter a server URL, or try the demo server.'); return; }
+    if (kind !== 'demo') {
+      if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+      try { new URL(url); } catch (e) { toast('That URL does not look valid.'); return; }
+    }
+
+    setConnecting(true);
+    state.logEntries = [];
+    renderLog();
+
+    var client = new MCP.McpClient({ onLog: onLog });
+    var label = kind === 'demo' ? 'Demo server' : url;
+
+    function finishOk(info) {
+      state.client = client;
+      renderServerInfo(info);
+      renderTools($('#search-tools').value);
+      renderResources($('#search-resources').value);
+      renderPrompts($('#search-prompts').value);
+      setStatus('connected', 'Connected · ' + ((info.serverInfo && info.serverInfo.name) || label));
+      setConnecting(false);
+      if (kind !== 'demo') saveRecent(url, kind);
+      renderRecents();
+      toast('Connected to ' + ((info.serverInfo && info.serverInfo.name) || label));
+    }
+
+    function finishErr(e) {
+      setConnecting(false);
+      setStatus('disconnected', 'Disconnected');
+      showConnectError(e);
+    }
+
+    if (kind === 'auto') {
+      // Try Streamable HTTP first; fall back to legacy SSE on 404/405.
+      client.connect(makeTransport('streamable', url)).then(finishOk, function (e) {
+        var status = e && e.detail ? String(e.detail).slice(0, 200) : '';
+        var is404 = e && e.code === 'HTTP' && /404|405/.test(e.message);
+        if (is404) {
+          var client2 = new MCP.McpClient({ onLog: onLog });
+          client2.connect(makeTransport('sse', url)).then(function (info) {
+            state.client = client2;
+            renderServerInfo(info);
+            renderTools(''); renderResources(''); renderPrompts('');
+            setStatus('connected', 'Connected (SSE) · ' + ((info.serverInfo && info.serverInfo.name) || url));
+            setConnecting(false);
+            saveRecent(url, 'auto');
+            renderRecents();
+            toast('Connected via legacy SSE transport');
+          }, finishErr);
+        } else {
+          finishErr(e);
+        }
+      });
+      return;
+    }
+
+    client.connect(makeTransport(kind, url)).then(finishOk, finishErr);
+  }
+
+  function showConnectError(e) {
+    var box = $('#connect-error');
+    box.style.display = 'block';
+    box.innerHTML = '<strong>Could not connect.</strong><br>' + escapeHtml(MCP.explainError(e));
+    if (e && e.code === 'RPC' && e.detail) {
+      box.innerHTML += '<br><span class="muted">Server said: ' + escapeHtml(JSON.stringify(e.detail)) + '</span>';
+    }
+  }
+
+  function disconnect() {
+    if (state.client) state.client.disconnect();
+    state.client = null;
+    state.selectedTool = null;
+    state.selectedPrompt = null;
+    setStatus('disconnected', 'Disconnected');
+    $('#connect-error').style.display = 'none';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Tabs                                                                */
+  /* ------------------------------------------------------------------ */
+
+  function switchTab(name) {
+    state.activeTab = name;
+    $$('.tab-btn').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.tab === name);
+    });
+    $$('.tab-pane').forEach(function (p) {
+      p.style.display = (p.id === 'tab-' + name) ? 'block' : 'none';
+    });
+    if (name === 'log') renderLog();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Init                                                                */
+  /* ------------------------------------------------------------------ */
+
+  function init() {
+    setStatus('disconnected', 'Disconnected');
+    renderRecents();
+
+    $('#btn-connect').addEventListener('click', function () {
+      if (state.client && state.client.connected) { disconnect(); return; }
+      $('#connect-error').style.display = 'none';
+      connectWith($('#transport-select').value, $('#url-input').value.trim());
+    });
+    $('#btn-demo').addEventListener('click', function () {
+      $('#connect-error').style.display = 'none';
+      connectWith('demo', '');
+    });
+    var demo2 = $('#btn-demo-2');
+    if (demo2) demo2.addEventListener('click', function () {
+      $('#connect-error').style.display = 'none';
+      connectWith('demo', '');
+    });
+    $('#url-input').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') $('#btn-connect').click();
+    });
+
+    $$('.tab-btn').forEach(function (b) {
+      b.addEventListener('click', function () { switchTab(b.dataset.tab); });
+    });
+
+    $('#search-tools').addEventListener('input', function () { renderTools(this.value); });
+    $('#search-resources').addEventListener('input', function () { renderResources(this.value); });
+    $('#search-prompts').addEventListener('input', function () { renderPrompts(this.value); });
+
+    $('#btn-toggle-json').addEventListener('click', function () {
+      state.toolRawMode = !state.toolRawMode;
+      if (state.toolRawMode) {
+        try { $('#tool-json').value = JSON.stringify(state.toolForm.getValues(), null, 2); } catch (e) { /* keep */ }
+        $('#tool-form-wrap').style.display = 'none';
+        $('#tool-json-wrap').style.display = 'block';
+        this.textContent = 'Form';
+      } else {
+        try { state.toolForm.setValues(JSON.parse($('#tool-json').value || '{}')); } catch (e) { toast('Invalid JSON — form kept as-is.'); }
+        $('#tool-form-wrap').style.display = 'block';
+        $('#tool-json-wrap').style.display = 'none';
+        this.textContent = 'Raw JSON';
+      }
+    });
+    $('#btn-call-tool').addEventListener('click', callSelectedTool);
+    $('#btn-get-prompt').addEventListener('click', getSelectedPrompt);
+
+    $('#btn-log-copy').addEventListener('click', function () {
+      copyText(JSON.stringify(state.logEntries, null, 2), this);
+    });
+    $('#btn-log-download').addEventListener('click', function () {
+      var blob = new Blob([JSON.stringify(state.logEntries, null, 2)], { type: 'application/json' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'mcp-inspector-log.json';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    });
+    $('#btn-log-clear').addEventListener('click', function () {
+      state.logEntries = [];
+      renderLog();
+    });
+
+    switchTab('tools');
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+
+</script>
+</body>
+</html>

@@ -1,0 +1,1 @@
+{"dependencies":{"express":"^4.19.2"},"description":"Tiny CORS proxy for MCP Inspector (forwards MCP requests to servers that do not send CORS headers).","license":"MIT","main":"proxy.js","name":"mcp-inspector-proxy","private":true,"scripts":{"start":"node proxy.js"},"version":"1.0.0"}

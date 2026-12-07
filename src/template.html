@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MCP Inspector</title>
+<style>
+  /* ==========================================================================
+   * MCP Inspector — "Signal" theme · single-file app.
+   * No external assets: system fonts only, hand-rolled CSS, inline SVG.
+   * Hallmark · pre-emit critique: P5 H5 E4 S5 R4 V5
+   * theme: Signal · macrostructure: Workbench · genre: modern-minimal (dev tool)
+   * personality: dense pro-tool · accent: one phosphor signal-green
+   * ========================================================================== */
+  :root {
+    /* Neutral ramp (green-tinted near-blacks) */
+    --bg: #0a0d0a;
+    --panel: #10140f;
+    --panel-2: #161b15;
+    --panel-3: #1d231c;
+    --border: #263026;
+    --border-strong: #37473a;
+    /* Text */
+    --text: #e9efe9;
+    --muted: #8fa091;
+    --faint: #5d6d60;
+    /* One accent, used sparingly */
+    --accent: #3dffa0;
+    --accent-ink: #052417;
+    --accent-dim: rgba(61, 255, 160, 0.10);
+    --accent-line: rgba(61, 255, 160, 0.38);
+    /* Semantic */
+    --wire-in: #5ecf8f;
+    --amber: #ffb454;
+    --amber-dim: rgba(255, 180, 84, 0.12);
+    --red: #ff7070;
+    --red-dim: rgba(255, 112, 112, 0.12);
+    /* Type */
+    --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace;
+    /* Space (4px base) */
+    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px; --sp-7: 48px;
+    /* Shape */
+    --r-sm: 8px; --r-md: 10px; --r-lg: 14px;
+  }
+  * { box-sizing: border-box; }
+  html, body { overflow-x: clip; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background-color: var(--bg);
+    background-image: radial-gradient(circle, rgba(233, 239, 233, 0.05) 1px, transparent 1px);
+    background-size: 22px 22px;
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 16px;
+    line-height: 1.5;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 0 14px 48px; }
+
+  /* ------------------------------------------------------------------ */
+  /* Masthead — sticky instrument strip                                  */
+  /* ------------------------------------------------------------------ */
+  header.masthead {
+    position: sticky; top: 0; z-index: 20;
+    margin: 0 -14px; padding: 12px 14px 10px;
+    background: rgba(10, 13, 10, 0.94);
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .mark {
+    flex-shrink: 0; width: 40px; height: 40px;
+    display: grid; place-items: center;
+    background: var(--panel-2);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-md);
+  }
+  .mark svg { display: block; }
+  .brand-text { flex: 1; min-width: 0; }
+  h1 {
+    font-size: 21px; font-weight: 800; line-height: 1.15;
+    letter-spacing: -0.02em; margin: 0; font-style: normal;
+    overflow-wrap: anywhere;
+  }
+  .tagline {
+    display: block; font-size: 12px; color: var(--muted);
+    margin-top: 2px; overflow-wrap: anywhere;
+  }
+  .pill {
+    flex-shrink: 0;
+    display: inline-flex; align-items: center; gap: 7px;
+    font-size: 13px; font-weight: 600;
+    padding: 7px 12px; border-radius: 999px;
+    background: var(--panel-2); color: var(--muted);
+    border: 1px solid var(--border);
+    white-space: nowrap; max-width: 46vw; overflow: hidden; text-overflow: ellipsis;
+  }
+  .pill::before {
+    content: ""; flex-shrink: 0;
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--faint);
+  }
+  .pill.connecting { color: var(--amber); border-color: var(--amber); }
+  .pill.connecting::before { background: var(--amber); animation: pulse-amber 1s infinite; }
+  .pill.connected { color: var(--accent); border-color: var(--accent-line); }
+  .pill.connected::before { background: var(--accent); animation: pulse 1.6s infinite; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(61, 255, 160, 0.45); }
+    70% { box-shadow: 0 0 0 7px rgba(61, 255, 160, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(61, 255, 160, 0); }
+  }
+  @keyframes pulse-amber {
+    0% { box-shadow: 0 0 0 0 rgba(255, 180, 84, 0.45); }
+    70% { box-shadow: 0 0 0 7px rgba(255, 180, 84, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(255, 180, 84, 0); }
+  }
+  /* Heartbeat line — the wire, alive under the masthead */
+  .signal-line { display: block; width: 100%; height: 18px; margin-top: 8px; }
+  .signal-line .trace { stroke: var(--accent); stroke-width: 1.5; fill: none; opacity: 0.4; }
+  .signal-line .pulse {
+    stroke: var(--accent); stroke-width: 1.5; fill: none;
+    stroke-dasharray: 90 630; stroke-linecap: round;
+    animation: sweep 7s linear infinite; opacity: 0.9;
+  }
+  header.masthead:has(.pill.connected) .signal-line .trace { opacity: 0.7; }
+  header.masthead:has(.pill.connected) .signal-line .pulse { animation-duration: 2.2s; }
+  @keyframes sweep { from { stroke-dashoffset: 720; } to { stroke-dashoffset: 0; } }
+
+  /* ------------------------------------------------------------------ */
+  /* Panels                                                              */
+  /* ------------------------------------------------------------------ */
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    padding: var(--sp-4);
+    margin-top: var(--sp-4);
+  }
+  .panel-label {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 11px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--muted); margin: 0 0 12px;
+  }
+  .panel-label::before {
+    content: ""; width: 7px; height: 7px; flex-shrink: 0;
+    background: var(--accent); border-radius: 2px;
+  }
+  .panel h2 { font-size: 15px; margin: 0 0 10px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .row { display: flex; gap: 8px; }
+  .row > * { min-width: 0; }
+
+  /* ------------------------------------------------------------------ */
+  /* Inputs & buttons                                                    */
+  /* ------------------------------------------------------------------ */
+  input[type="text"], input[type="number"], input[type="url"], select, textarea {
+    width: 100%;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--r-sm);
+    padding: 12px 10px;
+    font-size: 16px;
+    font-family: inherit;
+    outline: none;
+  }
+  #url-input { font-family: var(--font-mono); font-size: 14px; }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+  textarea { resize: vertical; font-family: var(--font-mono); font-size: 14px; }
+  select {
+    min-height: 48px;
+    appearance: none; -webkit-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%238fa091' stroke-width='1.5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 12px center;
+    padding-right: 34px;
+  }
+  button {
+    font-family: inherit; font-size: 16px; font-weight: 600;
+    border-radius: var(--r-sm); border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--text);
+    padding: 12px 16px; min-height: 48px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, transform 0.06s, color 0.15s;
+  }
+  button:hover { border-color: var(--border-strong); }
+  button:active { transform: translateY(1px); }
+  button:disabled { opacity: 0.45; cursor: default; transform: none; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .btn-primary {
+    background: var(--accent); border-color: var(--accent);
+    color: var(--accent-ink); flex: 1;
+  }
+  .btn-primary:hover { background: #54ffb0; border-color: #54ffb0; }
+  .btn-ghost { background: transparent; }
+  .btn-ghost:hover { border-color: var(--accent-line); color: var(--accent); }
+  .btn-demo {
+    width: 100%; margin-top: 10px;
+    display: flex; align-items: center; justify-content: center; gap: 9px;
+    background: var(--accent-dim);
+    border: 1px solid var(--accent-line);
+    color: var(--accent);
+  }
+  .btn-demo:hover { background: rgba(61, 255, 160, 0.16); border-color: var(--accent); }
+  .btn-demo svg { flex-shrink: 0; }
+  .mini-btn {
+    font-size: 13px; font-weight: 600;
+    min-height: 34px; padding: 6px 10px;
+  }
+  .connect-grid { display: flex; flex-direction: column; gap: 8px; }
+  .connect-grid .row { flex-wrap: wrap; }
+  .connect-grid .row select { flex: 1; min-width: 140px; }
+
+  .chips { display: none; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chip {
+    font-family: var(--font-mono);
+    font-size: 12px; font-weight: 400;
+    padding: 7px 10px; min-height: 34px;
+    border-radius: 999px;
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .chip:hover { border-color: var(--accent-line); color: var(--accent); }
+
+  .error-box {
+    background: var(--red-dim);
+    border: 1px solid rgba(255, 112, 112, 0.5);
+    color: #fecaca;
+    border-radius: var(--r-sm);
+    padding: 12px;
+    font-size: 14px;
+    margin-top: 10px;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Server info                                                         */
+  /* ------------------------------------------------------------------ */
+  .info-grid { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 14px; }
+  .info-grid dt { color: var(--muted); }
+  .info-grid dd { margin: 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 13px; }
+  .cap-chip {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 12px; font-weight: 600;
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 999px; padding: 4px 10px; margin: 2px 4px 2px 0;
+  }
+  #info-counts { margin-top: 10px; font-size: 14px; color: var(--muted); font-family: var(--font-mono); font-size: 13px; }
+
+  /* ------------------------------------------------------------------ */
+  /* First-run hero (empty state)                                        */
+  /* ------------------------------------------------------------------ */
+  .hero { padding: var(--sp-5) var(--sp-4) var(--sp-4); }
+  .hero-title {
+    font-size: clamp(28px, 7vw, 40px);
+    font-weight: 800; line-height: 1.1; letter-spacing: -0.03em;
+    margin: 0 0 10px; font-style: normal; overflow-wrap: anywhere;
+  }
+  .hero-title .accent-word { color: var(--accent); }
+  .hero p { margin: 0 0 12px; }
+  .handshake {
+    display: block; width: 100%; max-width: 420px; height: auto;
+    margin: 14px 0 4px;
+  }
+  .handshake .hs-box { fill: var(--panel-2); stroke: var(--border-strong); }
+  .handshake .hs-label { fill: var(--text); font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; }
+  .handshake .hs-wire { stroke: var(--border-strong); stroke-width: 1.5; fill: none; }
+  .handshake .hs-arrow { stroke: var(--accent); stroke-width: 1.5; fill: none; }
+  .handshake .hs-method { fill: var(--muted); font-family: var(--font-mono); font-size: 10px; }
+  .btn-hero {
+    width: 100%; margin-top: 14px;
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+    background: var(--accent); border-color: var(--accent);
+    color: var(--accent-ink); font-size: 17px; min-height: 54px;
+  }
+  .btn-hero:hover { background: #54ffb0; border-color: #54ffb0; }
+  .btn-hero svg { flex-shrink: 0; }
+  .hero-note {
+    text-align: center; font-size: 13px; color: var(--muted); margin: 10px 0 0;
+  }
+  .hero-foot { font-size: 13px; color: var(--faint); margin: 14px 0 0; }
+  .hero-foot code { font-family: var(--font-mono); color: var(--muted); }
+
+  /* ------------------------------------------------------------------ */
+  /* Tabs                                                                */
+  /* ------------------------------------------------------------------ */
+  #tabs-section { margin-top: var(--sp-4); }
+  .tabs {
+    display: flex; gap: 2px;
+    overflow-x: auto; -webkit-overflow-scrolling: touch;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    padding: 4px;
+    margin-bottom: 12px;
+  }
+  .tab-btn {
+    flex: 1; white-space: nowrap; min-height: 44px;
+    background: transparent; color: var(--muted);
+    border: none; border-radius: var(--r-sm);
+    box-shadow: inset 0 -2px 0 transparent;
+  }
+  .tab-btn:hover { color: var(--text); border: none; }
+  .tab-btn.active {
+    background: var(--accent-dim); color: var(--accent);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  .tab-btn .badge {
+    display: inline-block; min-width: 20px;
+    background: var(--panel-3); border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 12px; padding: 1px 6px; margin-left: 4px;
+  }
+  .tab-btn.active .badge { background: rgba(61, 255, 160, 0.16); }
+  .search { margin-bottom: 10px; }
+
+  /* ------------------------------------------------------------------ */
+  /* Lists                                                               */
+  /* ------------------------------------------------------------------ */
+  .item-row {
+    position: relative;
+    display: block; width: 100%; text-align: left;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--r-md); padding: 12px 34px 12px 12px; margin-bottom: 8px;
+  }
+  .item-row::after {
+    content: "›"; position: absolute; right: 13px; top: 50%;
+    transform: translateY(-50%);
+    color: var(--faint); font-size: 22px; font-weight: 400; line-height: 1;
+  }
+  .item-row:hover { background: var(--panel-2); border-color: var(--border-strong); }
+  .item-row.active {
+    border-color: var(--accent-line);
+    background: var(--accent-dim);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .item-row.active::after { color: var(--accent); }
+  .item-name {
+    display: block; font-family: var(--font-mono); font-weight: 700;
+    font-size: 14px; overflow-wrap: anywhere;
+  }
+  .item-desc { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; overflow-wrap: anywhere; }
+
+  /* Workbench: list + detail side by side on wide screens */
+  @media (min-width: 900px) {
+    .wrap { max-width: 1060px; }
+    .workbench {
+      display: grid;
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+      gap: 14px; align-items: start;
+    }
+    .workbench .detail { margin-top: 0; }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Detail panels                                                       */
+  /* ------------------------------------------------------------------ */
+  .detail { margin-top: 12px; }
+  .detail h3 {
+    font-family: var(--font-mono); font-size: 17px; font-weight: 700;
+    margin: 0 0 4px; overflow-wrap: anywhere;
+  }
+  .detail .desc { color: var(--muted); font-size: 14px; margin: 0 0 12px; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 5px; }
+  .field .req { color: var(--red); }
+  .field-desc { display: block; font-weight: 400; color: var(--muted); font-size: 13px; }
+  .field-check { display: flex; align-items: center; gap: 10px; }
+  .field-check input { width: 22px; height: 22px; accent-color: var(--accent); }
+  .field-check label { margin-bottom: 0; }
+  details.schema { margin: 10px 0; }
+  details.schema summary { color: var(--muted); font-size: 13px; cursor: pointer; padding: 6px 0; }
+  .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .actions .btn-primary { flex: 1; min-width: 120px; }
+
+  pre {
+    background: #070907;
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    padding: 12px;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    margin: 8px 0;
+  }
+  .result-text { white-space: pre-wrap; }
+  .result-text.is-error { border-color: rgba(255, 112, 112, 0.6); color: #fecaca; }
+  .result-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 12px; }
+  .result-title { font-weight: 700; font-size: 14px; }
+  .result-title::before {
+    content: ""; display: inline-block; width: 8px; height: 8px;
+    background: var(--accent); border-radius: 50%; margin-right: 8px;
+  }
+  .result-sub { font-size: 13px; color: var(--muted); margin-top: 10px; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 12px; }
+
+  /* ------------------------------------------------------------------ */
+  /* Log — the wire                                                      */
+  /* ------------------------------------------------------------------ */
+  .log-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .log-row {
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--border-strong);
+    border-radius: var(--r-md); padding: 10px 12px; margin-bottom: 8px;
+    background: var(--panel);
+  }
+  .log-row:has(.log-dir.out) { border-left-color: var(--accent); }
+  .log-row:has(.log-dir.in) { border-left-color: var(--wire-in); }
+  .log-head { display: flex; align-items: center; gap: 8px; }
+  .log-time {
+    color: var(--muted); font-size: 13px;
+    font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+  }
+  .log-dir { font-weight: 700; font-size: 15px; font-family: var(--font-mono); }
+  .log-dir.out { color: var(--accent); }
+  .log-dir.in { color: var(--wire-in); }
+  .log-method {
+    font-family: var(--font-mono); font-weight: 600; font-size: 13px;
+    overflow-wrap: anywhere; flex: 1; min-width: 0;
+  }
+  .log-details summary { color: var(--muted); font-size: 13px; cursor: pointer; padding: 6px 0; }
+
+  footer { margin-top: 28px; text-align: center; }
+  .foot-wave { display: block; margin: 0 auto 10px; opacity: 0.6; }
+  footer p { margin: 0; color: var(--muted); font-size: 13px; font-family: var(--font-mono); font-size: 12px; }
+
+  /* ------------------------------------------------------------------ */
+  /* Toast                                                               */
+  /* ------------------------------------------------------------------ */
+  #toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px);
+    background: var(--panel-3); border: 1px solid var(--accent-line);
+    color: var(--text); padding: 10px 16px; border-radius: 999px;
+    font-size: 14px; opacity: 0; pointer-events: none;
+    transition: opacity 0.2s, transform 0.2s;
+    max-width: 90vw; text-align: center; z-index: 10;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (min-width: 560px) {
+    .connect-grid { flex-direction: row; }
+    .connect-grid .row { flex: 1; }
+    .btn-demo { width: auto; margin-top: 0; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="masthead">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 22 22" fill="none">
+          <path d="M1 11 H6 L8.5 4 L12 18 L14.5 8 L16.5 11 H21" stroke="#3dffa0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </span>
+      <div class="brand-text">
+        <h1>MCP Inspector</h1>
+        <span class="tagline">Postman for MCP servers · JSON-RPC 2.0</span>
+      </div>
+      <span id="status-pill" class="pill">Disconnected</span>
+    </div>
+    <svg class="signal-line" viewBox="0 0 720 18" preserveAspectRatio="none" aria-hidden="true">
+      <path class="trace" d="M0 9 H180 L198 3 L216 15 L234 9 H400 L418 2 L436 16 L454 9 H720"/>
+      <path class="pulse" d="M0 9 H180 L198 3 L216 15 L234 9 H400 L418 2 L436 16 L454 9 H720"/>
+    </svg>
+  </header>
+
+  <!-- Connect -->
+  <section class="panel">
+    <p class="panel-label">Connection</p>
+    <div class="connect-grid">
+      <div class="row" style="flex:2">
+        <input id="url-input" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+               placeholder="your-server.example/mcp" aria-label="MCP server URL">
+      </div>
+      <div class="row">
+        <select id="transport-select" aria-label="Transport">
+          <option value="auto" selected>Auto</option>
+          <option value="streamable">Streamable HTTP</option>
+          <option value="sse">SSE (legacy)</option>
+          <option value="demo">Demo server</option>
+        </select>
+        <button id="btn-connect" class="btn-primary" type="button">Connect</button>
+      </div>
+    </div>
+    <button id="btn-demo" class="btn-demo" type="button">
+      <svg width="12" height="14" viewBox="0 0 12 14" fill="none" aria-hidden="true"><path d="M1 1.5 L11 7 L1 12.5 Z" fill="currentColor"/></svg>
+      Try demo server — no setup
+    </button>
+    <div id="recents" class="chips" aria-label="Recent servers"></div>
+    <div id="connect-error" class="error-box" style="display:none"></div>
+  </section>
+
+  <!-- Server info -->
+  <section class="panel" id="server-card" style="display:none">
+    <p class="panel-label">Server</p>
+    <dl class="info-grid">
+      <dt>Name</dt><dd id="info-name">—</dd>
+      <dt>Version</dt><dd id="info-version">—</dd>
+      <dt>Protocol</dt><dd id="info-protocol">—</dd>
+      <dt>Session</dt><dd id="info-session">—</dd>
+    </dl>
+    <div id="info-caps" style="margin-top:10px"></div>
+    <div id="info-counts"></div>
+  </section>
+
+  <!-- First-run hero -->
+  <section class="panel hero" id="empty-state">
+    <p class="panel-label">First run</p>
+    <h2 class="hero-title">Plug into any<br>MCP server<span class="accent-word">.</span></h2>
+    <p class="muted">
+      List its tools, resources and prompts, call tools with a generated form,
+      and watch the raw JSON-RPC traffic on the wire. No account, no tracking —
+      nothing leaves your browser except requests to the server you connect to.
+    </p>
+    <svg class="handshake" viewBox="0 0 340 108" role="img" aria-label="Handshake diagram: client sends initialize, server replies; client lists tools, server answers; client calls a tool, server returns the result">
+      <defs>
+        <marker id="hs-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0 0 L8 4 L0 8 Z" fill="#3dffa0"/>
+        </marker>
+      </defs>
+      <rect class="hs-box" x="8" y="6" width="88" height="26" rx="6"/>
+      <text class="hs-label" x="52" y="23" text-anchor="middle">CLIENT</text>
+      <rect class="hs-box" x="244" y="6" width="88" height="26" rx="6"/>
+      <text class="hs-label" x="288" y="23" text-anchor="middle">SERVER</text>
+      <line class="hs-wire" x1="52" y1="32" x2="52" y2="102"/>
+      <line class="hs-wire" x1="288" y1="32" x2="288" y2="102"/>
+      <line class="hs-arrow" x1="100" y1="48" x2="236" y2="48" marker-end="url(#hs-arrow)"/>
+      <text class="hs-method" x="168" y="42" text-anchor="middle">initialize</text>
+      <line class="hs-arrow" x1="100" y1="74" x2="236" y2="74" marker-end="url(#hs-arrow)"/>
+      <text class="hs-method" x="168" y="68" text-anchor="middle">tools/list</text>
+      <line class="hs-arrow" x1="240" y1="100" x2="104" y2="100" marker-end="url(#hs-arrow)"/>
+      <text class="hs-method" x="172" y="94" text-anchor="middle">tools/call → result</text>
+    </svg>
+    <button id="btn-demo-2" class="btn-hero" type="button">
+      <svg width="13" height="15" viewBox="0 0 12 14" fill="none" aria-hidden="true"><path d="M1 1.5 L11 7 L1 12.5 Z" fill="currentColor"/></svg>
+      Try demo server
+    </button>
+    <p class="hero-note">5 tools · runs entirely in this page · nothing to install</p>
+    <p class="hero-foot">Real servers usually block browser requests (CORS). If a connection fails with a CORS message, run the tiny proxy in <code>server/proxy.js</code> (see README) or use a CORS-enabled server.</p>
+  </section>
+
+  <!-- Tabs -->
+  <section id="tabs-section" style="display:none">
+    <div class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="tools" type="button" role="tab">Tools</button>
+      <button class="tab-btn" data-tab="resources" type="button" role="tab">Resources</button>
+      <button class="tab-btn" data-tab="prompts" type="button" role="tab">Prompts</button>
+      <button class="tab-btn" data-tab="log" type="button" role="tab">Log <span class="badge" id="log-count">0</span></button>
+    </div>
+
+    <!-- Tools -->
+    <div class="tab-pane" id="tab-tools">
+      <input id="search-tools" class="search" type="text" placeholder="Search tools…" autocomplete="off">
+      <div class="workbench">
+        <div id="tools-list"></div>
+        <div class="panel detail" id="tool-detail" style="display:none">
+          <h3 id="tool-detail-name"></h3>
+          <p class="desc" id="tool-detail-desc"></p>
+          <details class="schema"><summary>Input schema (JSON)</summary><pre id="tool-schema"></pre></details>
+          <div id="tool-form-wrap"><div id="tool-form"></div></div>
+          <div id="tool-json-wrap" style="display:none">
+            <textarea id="tool-json" rows="6" spellcheck="false" placeholder='{"key": "value"}'></textarea>
+          </div>
+          <div class="actions">
+            <button id="btn-toggle-json" type="button">Raw JSON</button>
+            <button id="btn-call-tool" class="btn-primary" type="button">Call</button>
+          </div>
+          <div id="tool-result" style="display:none"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Resources -->
+    <div class="tab-pane" id="tab-resources" style="display:none">
+      <input id="search-resources" class="search" type="text" placeholder="Search resources…" autocomplete="off">
+      <div class="workbench">
+        <div id="resources-list"></div>
+        <div class="panel detail" id="resource-detail" style="display:none">
+          <h3 id="resource-detail-name"></h3>
+          <div id="resource-detail-body"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Prompts -->
+    <div class="tab-pane" id="tab-prompts" style="display:none">
+      <input id="search-prompts" class="search" type="text" placeholder="Search prompts…" autocomplete="off">
+      <div class="workbench">
+        <div id="prompts-list"></div>
+        <div class="panel detail" id="prompt-detail" style="display:none">
+          <h3 id="prompt-detail-name"></h3>
+          <p class="desc" id="prompt-detail-desc"></p>
+          <div id="prompt-form"></div>
+          <div class="actions">
+            <button id="btn-get-prompt" class="btn-primary" type="button">Get prompt</button>
+          </div>
+          <div id="prompt-result" style="display:none"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Log -->
+    <div class="tab-pane" id="tab-log" style="display:none">
+      <div class="log-actions">
+        <button id="btn-log-copy" class="mini-btn" type="button">Copy all</button>
+        <button id="btn-log-download" class="mini-btn" type="button">Download .json</button>
+        <button id="btn-log-clear" class="mini-btn" type="button">Clear</button>
+      </div>
+      <div id="log-list"></div>
+    </div>
+  </section>
+
+  <footer>
+    <svg class="foot-wave" width="120" height="14" viewBox="0 0 120 14" fill="none" aria-hidden="true">
+      <path d="M1 7 H22 L28 2 L36 12 L42 7 H78 L84 2 L92 12 L98 7 H119" stroke="#5d6d60" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <p>MCP Inspector v1.0 · Single file, no tracking, no external requests.<br>
+    Demo server runs in this page. Real servers need CORS enabled or the proxy.</p>
+  </footer>
+</div>
+
+<div id="toast" role="status"></div>
+
+<!--MCP_CLIENT_JS-->
+<!--APP_JS-->
+</body>
+</html>

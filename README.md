@@ -1,157 +1,192 @@
 # MCP Inspector
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+**Postman for MCP servers.** Connect to any [Model Context Protocol](https://modelcontextprotocol.io)
+server — remote (Streamable HTTP / SSE, with OAuth) or local (stdio) — browse its
+tools, resources and prompts, call tools from a form generated from their JSON
+Schema, and inspect every JSON-RPC message on the wire.
 
-**Postman for MCP servers.** Connect to any [Model Context Protocol](https://modelcontextprotocol.io/) server from your browser: list its tools, resources and prompts, call tools with an auto-generated form, and watch the raw JSON-RPC traffic — all in one single HTML file.
+Live: https://parthdedaniya.github.io/mcp-inspector/
+
+![MCP Inspector connected to the demo server](screenshots/desktop-connected.png)
 
 ## Features
 
-- **Single file** — `index.html` works offline, straight from disk or any static host. Zero dependencies, zero tracking, no data leaves your browser except requests to the server you connect to.
-- **Transports** — Streamable HTTP (current MCP spec), legacy SSE, and Auto (tries Streamable HTTP, falls back to SSE on 404/405).
-- **Full handshake** — `initialize` (protocol `2025-06-18`, falls back to `2024-11-05`) → `notifications/initialized` → `tools/list`, `resources/list`, `prompts/list`.
-- **Tool calls** — schema-driven form (string / number / integer / boolean / enum / array / object, required markers, defaults, descriptions) with a raw-JSON toggle, rendered text results, `structuredContent` pretty view, and copy.
-- **Resources & prompts** — read resources, get prompts with an argument form.
-- **JSON-RPC log** — timestamped transcript of every request/response, collapsible JSON, per-entry copy, copy-all, download as `.json`.
-- **Demo server built in** — works instantly with no server at all (tools: `echo`, `add`, `current_time`, `uuid`, `greet`).
-- **Mobile-first** — single column, big tap targets, no horizontal overflow.
-- **Recent servers** — saved in `localStorage`.
-- **Call history** — every tool call (tool, args, duration, success/error) in a History tab; tap to load its args, Re-run to execute again. Last-used args are restored when you reopen a tool.
-- **Saved calls & collections** — save any call with a name + collection, export/import as JSON.
-- **Bookmarks & share links** — named server bookmarks, and copy a link (`?server=…&proxy=…`) that opens prefilled. Safe auto-reconnect on load: demo server, or a server with a stored non-expired token only — never an OAuth redirect from a link.
-- **Response tools** — syntax-highlighted JSON, summary-first with the full response as a collapsible JSON tree (click a value to copy it, copy its path), per-block copy, Copy as cURL (token redacted), download result, in-result search, word-wrap toggle, size + timing in the header.
-- **Smart forms** — prefill from schema `examples`/`default`, date/datetime inputs, enum dropdowns, and inline validation that blocks a call before it is sent.
-- **Log filters & persistence** — filter by text/direction, expand any entry to highlighted JSON, last 100 entries restored on reload (credentials scrubbed).
-- **Lists cache & refresh** — tools/resources/prompts cached per server for instant offline browsing (with a cache badge), Refresh lists button, and a Ping button. Server `list_changed` notifications offer a refresh.
-- **Data export/import** — one JSON file with bookmarks, recents, saved calls, history and cached lists; imports validate and never include tokens.
+**Connect**
+- Streamable HTTP transport with protocol negotiation (2025-06-18, 2024-11-05
+  fallback), `Mcp-Session-Id` handling, SSE response parsing, and automatic
+  fallback to the legacy SSE transport.
+- **stdio transport** for local servers (e.g.
+  `npx -y @modelcontextprotocol/server-filesystem /tmp`) via the companion
+  proxy's WebSocket bridge — opt-in and self-hosted only (see Security).
+- Full MCP OAuth: RFC 9728 protected-resource discovery, RFC 8414
+  authorization-server metadata, dynamic client registration (RFC 7591),
+  authorization-code + PKCE (S256), token refresh, sign-in/sign-out, manual
+  bearer token override.
+- Multiple simultaneous server sessions in tabs, each preserving its own
+  lists, selection and log; server bookmarks, recent servers, shareable
+  `?server=&proxy=` links (prefill only), safe auto-reconnect.
+- Per-server custom headers (masked, never logged, placeholders in exports)
+  and named **environments** with `{{var}}` substitution in URL, headers and
+  tool arguments.
+- Built-in demo server that runs entirely offline and exercises annotations,
+  structured output, resource templates, prompts, sampling, elicitation and
+  roots.
 
-## Quick start
+**Tools**
+- Schema-generated call form: `$ref`/`$defs` resolution, `allOf` merge,
+  `anyOf`/`oneOf` unwrap, nested objects, arrays of objects with an
+  Add/Remove item editor, enum dropdowns, date inputs, prefill from
+  `examples[0]`/`default`, dotted-path inline validation — plus a free-form
+  key/value row editor for `additionalProperties` tools (empty sends `{}`),
+  Paste-as-JSON, description-mined suggestion chips, and a raw JSON mode.
+- Annotation badges (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
+  `openWorldHint`) with a confirmation dialog before destructive calls.
+- Structured output validated against the tool's `outputSchema`, with a
+  valid/invalid indicator and error list.
+- Summary-first results, collapsible JSON tree (500-node cap, leaf copy,
+  copy-path), syntax highlighting, word-wrap, search-in-result, per-block
+  copy, Copy JSON, copy-as-cURL / JS fetch / Python httpx snippets (token
+  placeholders only), download, Ctrl/Cmd+Enter to call, timing + size.
+- Per-tool latency stats (last / average / p95 + sparkline) from history.
 
-**Just open it:** double-click `index.html` (or serve it: `npx serve .`), then tap **Try demo server**.
+**Resources & prompts**
+- Read resources (text/image/blob), resource templates with URI-variable
+  inputs, prompt argument forms with rendered message previews.
 
-**Connect to a real server:**
+**Client capabilities**
+- Declares sampling, elicitation and roots. `sampling/createMessage` opens a
+  dialog to review the prompt and write/approve the assistant response;
+  `elicitation/create` renders the requested schema as a form with
+  accept/decline/cancel; `roots/list` answers from the settings editor.
+- Server capability inspector: protocol version, serverInfo, capabilities
+  tree, instructions, and the client capabilities sent.
 
-1. Paste the server URL (e.g. `https://your-server.example/mcp`).
-2. Pick a transport (Auto is fine) and tap **Connect**.
-3. Browse Tools / Resources / Prompts, call a tool, watch the Log tab.
+**History, saved calls, log**
+- Call history (last 50) with load-args / re-run / delete; saved
+  calls/collections with export/import; **test assertions** per saved call
+  (text contains, JSON path equals, not-error, max duration) with a
+  Run-all pass/fail report.
+- Raw JSON-RPC console (method suggestions, params editor) through the same
+  session and log.
+- JSON-RPC log with text/direction filters, last 100 entries persisted,
+  credential-looking values scrubbed to `[redacted]`.
+- Export/import all app data (tokens are never exported or imported).
+- Command palette (Ctrl/Cmd+K) for tools/resources/prompts and actions;
+  dark/light themes; fully responsive (workbench on desktop, inline
+  expanding detail on mobile); `prefers-reduced-motion` respected.
 
-## The CORS problem (read this before reporting a bug)
+## Stack
 
-Browsers block cross-origin requests unless the server sends CORS headers, and most MCP servers don't. If connecting fails with:
+- **React 19 + TypeScript + Vite**
+- **Tailwind CSS v4 + shadcn/ui** (Radix primitives) — Button, Input, Select,
+  Tabs, Dialog, AlertDialog, Accordion, Collapsible, ScrollArea, Badge, Card,
+  Tooltip, DropdownMenu, Switch, Checkbox, Skeleton, Sonner toasts, Command
+  palette. Themed via CSS variables to the "Signal" palette (phosphor green
+  `#3dffa0` on green-tinted near-black).
+- **lucide-react** icons. No state library — React hooks only.
 
-> *This server blocked the browser request — check the Proxy URL below.*
+## Architecture
 
-…it means the server is fine — the browser is the one refusing. Three fixes:
+```
+src/
+  lib/
+    mcp-client.ts     Framework-agnostic MCP client: Streamable HTTP, legacy
+                      SSE, stdio (WebSocket) and demo transports, OAuth
+                      2.1 + PKCE + dynamic registration, JSON-RPC logging.
+    schema.ts         JSON Schema resolution, structured-output validation,
+                      URI templates, JSON-path reads.
+    storage.ts        localStorage model (mcp-inspector-* keys), environments,
+                      {{var}} substitution, export/import, credential scrubbing.
+    format.ts         Result summaries, cURL/JS/Python snippet generators,
+                      latency stats.
+  hooks/
+    use-theme.tsx     Theme context (dark/light, persisted).
+    use-local-storage.ts  useState synced to localStorage (+ cross-tab).
+    use-media-query.ts    Breakpoint hook (workbench vs mobile layout).
+  features/
+    session/          AppProvider: sessions reducer (multi-server tabs),
+                      connect/call orchestration, OAuth handling, custom
+                      hooks useMcpSession / useCallHistory / useServerBookmarks.
+    connect/ tools/ resources/ prompts/ console/ history/ saved/ log/
+    settings/         Environments/headers/roots, sampling & elicitation
+                      dialogs, capability inspector, command palette.
+  components/
+    ui/               shadcn/ui components.
+    schema-form.tsx   JSON-Schema → form renderer (imperative collect()).
+    json-view.tsx     JSON tree + syntax highlighter (React spans, no innerHTML).
+    signal.tsx        Heartbeat line, status lamp, annotation badges.
+server/
+  proxy.js            Express CORS + OAuth proxy; opt-in /stdio WebSocket bridge.
+```
 
-1. **Use the proxy** (easiest, below).
-2. **Enable CORS on the server** (e.g. `Access-Control-Allow-Origin: *`).
-3. **Run the server on the same origin** as the app.
+### Hooks used, and why
 
-That message appears when no Proxy URL is set. With a proxy set, a failure to reach the proxy says so instead — see "Proxy" below.
+- `useReducer` — multi-session state (sessions keyed by id) with explicit
+  actions (add/close/activate/patch/append-log).
+- `useContext` — theme and the app/session store (`useApp`, `useMcpSession`,
+  `useCallHistory`, `useServerBookmarks`).
+- `useState` / `useEffect` — forms, panels, boot sequence (OAuth callback,
+  shared-link prefill, safe auto-reconnect, guarded to run once).
+- `useRef` — live MCP client instances per session, form collect handles,
+  search-navigation DOM refs.
+- `useMemo` / `useCallback` — filtered lists, latency stats, stable handlers
+  passed into memoized children.
+- `useTransition` — list search filtering without blocking typing.
+- `useId` — accessible form field ids in the schema renderer.
+- Custom hooks — `useTheme`, `useLocalStorageState`, `useMediaQuery`.
 
-## Proxy (for CORS-blocked servers)
-
-A tiny Node/Express forwarder in `server/`:
+## Local development
 
 ```bash
-cd server
 npm install
-npm start          # listens on http://localhost:3000
+npm run dev        # http://localhost:5173/mcp-inspector/app.html
+npm run build      # type-check + production build into dist/
+npm run preview    # serve the production build
 ```
 
-Then paste the proxy URL into the app's **Proxy URL** field:
+The Vite `base` is `/mcp-inspector/` for the GitHub Pages project site.
 
-```
-http://localhost:3000
-```
+## Deployment
 
-Every request then goes to `<proxy>/mcp?url=<server-url>` — MCP calls, OAuth discovery, client registration and the token exchange alike. The proxy forwards requests generically (any method, raw body, bytes as-is: JSON and form-encoded), passes `Content-Type`, `Accept`, `Mcp-Session-Id` and `Authorization` upstream, passes `Content-Type`, `Mcp-Session-Id` and `WWW-Authenticate` back, preserves status codes (incl. 202 and 401), and streams responses back unchanged.
+The app is a static site on GitHub Pages (project site under
+`/mcp-inspector/`, served from the repo root). The Vite entry is `app.html`;
+`npm run build` emits `dist/index.html` + `dist/assets/`, which are committed
+at the repo root (`index.html`, `assets/`) next to the React source so Pages
+serves the built app while the source stays browsable in the same repo.
 
-Free hosts sleep when idle: the first request after a quiet spell can take ~a minute while the proxy wakes up. The app accounts for that — with a Proxy URL set it waits up to 90s per request (30s without one) and retries once if the proxy doesn't answer the first time. If you still see *"Could not reach the proxy…"*, wait a few seconds and tap Connect again.
+Servers without CORS headers need the proxy (`server/`): deploy it anywhere
+Node runs (the public instance is on Render) and point the app's Proxy URL at
+it. `ALLOWED_HOSTS` (comma-separated) restricts which hosts the proxy will
+forward to — include both the MCP host and its authorization-server host for
+OAuth servers.
 
-### Deploy the proxy free
+### stdio servers (self-hosted only)
 
-**Render** (easiest):
-
-1. Push this repo to GitHub.
-2. [dashboard.render.com](https://dashboard.render.com) → New → Web Service → pick the repo.
-3. Root Directory: `server`, Build Command: `npm install`, Start Command: `npm start`. Free tier is fine.
-4. Paste the Render URL into the app's **Proxy URL** field: `https://<your-app>.onrender.com` (the app appends `/mcp?url=<server-url>` itself).
-
-**Fly.io**:
+Browsers cannot spawn processes, so stdio servers are bridged through the
+proxy over WebSocket. That is remote code execution by design, so the bridge
+is **off by default** and must never be enabled on a public deployment:
 
 ```bash
-cd server
-fly launch --no-deploy   # accept defaults, then:
-fly deploy
+cd server && npm install
+ALLOW_STDIO=1 npm start          # http://localhost:3000
 ```
 
-Then use `https://<your-app>.fly.dev` as the **Proxy URL**.
+Then set the app's Proxy URL to `http://localhost:3000`, pick the stdio
+transport, and enter e.g. command `npx`, args
+`-y @modelcontextprotocol/server-filesystem /tmp`. Optionally restrict
+spawnable commands with `ALLOWED_COMMANDS=npx,uvx,node`.
 
-> Security: the proxy forwards to any URL it is given. Do not expose it publicly without authentication. For personal use, run it on localhost or set `ALLOWED_HOSTS` (comma-separated hostnames) to restrict targets. For an OAuth-protected server, `ALLOWED_HOSTS` must include BOTH the MCP host AND the authorization-server host (e.g. `stg-mcp.zstrike.io,stg-api.zstrike.io`).
+## Security & privacy
 
-## Connecting to servers that need sign-in (OAuth)
-
-Some MCP servers answer `401 Unauthorized` with a `WWW-Authenticate: Bearer` challenge — they need a login before they talk MCP. The app handles that two ways:
-
-**Automatic sign-in (recommended).** Set the **Proxy URL** (above) if the server also blocks browser requests, then tap Connect. On a 401 the app:
-
-1. Reads the server's `/.well-known/oauth-protected-resource` document to find its authorization server.
-2. Reads the authorization server's `/.well-known/oauth-authorization-server` metadata.
-3. Registers itself as a public client (dynamic client registration, no secret).
-4. Sends you to the server's login page (authorization code + PKCE S256).
-5. On return, exchanges the code for tokens, stores them in `localStorage` (per server), and connects automatically.
-
-If the access token later expires, a 401 triggers one refresh-token retry automatically; if the refresh fails, the app signs you in again. **Sign out** (in the Connection panel) clears the stored tokens for that server.
-
-**Paste a token.** If you already have a Bearer token, paste it in **Access token** and tap Connect — the app sends `Authorization: Bearer <token>` on every call and never starts the redirect flow.
-
-If a server needs sign-in but publishes no authorization server, the app says so plainly: *"This server needs a Bearer token — paste one in Access token, or tap Connect to sign in."*
-
-## Protocol notes
-
-- JSON-RPC 2.0 over HTTP. Streamable HTTP responses may be a single JSON body or a `text/event-stream` (SSE) stream — both are parsed.
-- `Mcp-Session-Id` from the server is captured and sent on later requests.
-- HTTP `202` (accepted, no body) is treated as a successful notification.
-- Timeouts: 30s per request (90s when a Proxy URL is set — free proxies can take ~a minute to wake), with one automatic retry on a transient network failure (AbortController).
-- The demo server goes through the exact same client code path as real transports.
-
-## Project layout
-
-```
-mcp-inspector/
-├── index.html          # the app — single file, built by build.sh
-├── src/
-│   ├── template.html   # HTML + CSS skeleton
-│   ├── mcp-client.js   # transports + MCP client + demo server (no DOM)
-│   └── app.js          # UI (browser only)
-├── build.sh            # inlines src/*.js into index.html
-├── server/
-│   ├── proxy.js        # CORS proxy (Node/Express)
-│   └── package.json
-├── hidden_tests/       # e2e tests against a real MCP SDK server (not part of the app)
-├── README.md
-├── LICENSE
-└── .gitignore
-```
-
-Rebuild after editing `src/`:
-
-```bash
-./build.sh
-```
-
-## Tests
-
-`hidden_tests/` boots a real MCP server from the official TypeScript SDK (`@modelcontextprotocol/sdk`) and runs the app's own client against it over Streamable HTTP: initialize, `tools/list`, `tools/call` (with arguments), `resources/list`, error handling (calling a nonexistent tool surfaces a clean `isError` result), and the in-process demo transport end-to-end. It also covers the legacy SSE transport and plain-language CORS error handling.
-
-```bash
-cd hidden_tests
-npm install
-npm test          # 20 e2e checks vs the real SDK server
-npm run test:ui   # 11 UI checks: loads built index.html in jsdom, clicks through demo connect -> tool call -> log -> resource -> prompt
-npm run test:proxy  # 3 checks: client -> server/proxy.js -> SDK server (needs `cd ../server && npm install` first)
-```
+- Tokens, history, bookmarks and settings live only in your browser's
+  `localStorage` (`mcp-inspector-*` keys). Nothing is sent anywhere except to
+  the MCP server (and proxy) you connect to.
+- The JSON-RPC log scrubs credential-looking values to `[redacted]`; custom
+  header values are masked in the UI and replaced with placeholders in
+  cURL/snippet exports; exports never contain tokens.
+- The public proxy has stdio disabled and an `ALLOWED_HOSTS` allowlist; it
+  cannot spawn commands for anonymous users.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT

@@ -1,1 +1,15 @@
-{"dependencies":{"express":"^4.19.2"},"description":"Tiny CORS proxy for MCP Inspector (forwards MCP requests to servers that do not send CORS headers).","license":"MIT","main":"proxy.js","name":"mcp-inspector-proxy","private":true,"scripts":{"start":"node proxy.js"},"version":"1.0.0"}
+{
+  "name": "mcp-inspector-proxy",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Tiny CORS + OAuth proxy for MCP Inspector, with an opt-in stdio bridge for local MCP servers (ALLOW_STDIO=1).",
+  "license": "MIT",
+  "main": "proxy.js",
+  "scripts": {
+    "start": "node proxy.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "ws": "^8.18.0"
+  }
+}

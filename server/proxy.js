@@ -33,6 +33,17 @@
  *
  * Deploy free: Render (render.com) or Fly.io — see README.md.
  *
+ * stdio bridge (opt-in, OFF by default):
+ *   WS /stdio — bridges a local stdio MCP server to the browser. The app
+ *   connects, sends {type:'start', command, args, env}, and the proxy
+ *   spawns the command and relays newline-delimited JSON-RPC both ways.
+ *   This is remote code execution by design, so it only works when the
+ *   proxy is started with ALLOW_STDIO=1 — i.e. self-hosted on your own
+ *   machine. The public deployment never sets it, and the bridge then
+ *   answers STDIO_DISABLED without spawning anything. Optionally set
+ *   ALLOWED_COMMANDS (comma-separated basenames, e.g. "npx,uvx,node")
+ *   to restrict which commands may be spawned.
+ *
  * Security: this is a dev tool. It will forward requests to ANY url it is
  * given, so do NOT expose it publicly without authentication. For personal
  * use, run it on localhost or behind your own auth. Set ALLOWED_HOSTS
@@ -43,12 +54,21 @@
 'use strict';
 
 const express = require('express');
+const http = require('node:http');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
 const { Readable } = require('node:stream');
+const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3000;
 const ALLOWED_HOSTS = (process.env.ALLOWED_HOSTS || '')
   .split(',')
   .map((h) => h.trim().toLowerCase())
+  .filter(Boolean);
+const ALLOW_STDIO = process.env.ALLOW_STDIO === '1';
+const ALLOWED_COMMANDS = (process.env.ALLOWED_COMMANDS || '')
+  .split(',')
+  .map((c) => c.trim())
   .filter(Boolean);
 
 const app = express();
@@ -164,11 +184,134 @@ app.get('/', (req, res) => {
   res.json({
     name: 'mcp-inspector-proxy',
     usage: 'POST /mcp?url=<target-url>  |  GET /mcp?url=<target-url>',
+    stdio: ALLOW_STDIO
+      ? 'enabled (WS /stdio) — self-hosted mode'
+      : 'disabled — start with ALLOW_STDIO=1 on your own machine to bridge local stdio servers',
     note: 'Point the Inspector app at this proxy URL (Proxy URL field) with your server URL; the app appends /mcp?url=<server>. Also carries OAuth: discovery, registration and token exchange.',
   });
 });
 
-app.listen(PORT, () => {
+/* ------------------------------------------------------------------ */
+/* stdio bridge — WS /stdio, gated behind ALLOW_STDIO=1                */
+/*                                                                     */
+/* Protocol:                                                           */
+/*   client -> {type:'start', command, args:[], env:{}}                */
+/*   proxy  -> {type:'started', pid} | {type:'error', code, message}   */
+/*   then raw JSON-RPC messages both ways (one per WS message; the     */
+/*   proxy frames them as newline-delimited JSON on stdin/stdout).     */
+/*   proxy  -> {type:'stderr', data} for the child's stderr,           */
+/*             {type:'exit', code} when the child exits.              */
+/* ------------------------------------------------------------------ */
+
+function attachStdioBridge(server) {
+  const wss = new WebSocketServer({ server, path: '/stdio' });
+  wss.on('connection', (ws) => {
+    const send = (obj) => {
+      if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
+    };
+
+    if (!ALLOW_STDIO) {
+      send({
+        type: 'error',
+        code: 'STDIO_DISABLED',
+        message:
+          'stdio is disabled on this proxy. Self-host the proxy locally with ALLOW_STDIO=1 to run local stdio servers.',
+      });
+      ws.close();
+      return;
+    }
+
+    let child = null;
+    let stdoutBuf = '';
+
+    const killChild = () => {
+      if (child && !child.killed) {
+        try { child.kill(); } catch { /* already gone */ }
+      }
+      child = null;
+    };
+
+    ws.on('message', (data) => {
+      const text = data.toString();
+      if (!child) {
+        // First message must be the start control message.
+        let start;
+        try {
+          start = JSON.parse(text);
+        } catch {
+          send({ type: 'error', code: 'BAD_START', message: 'First message must be {type:"start",command,args,env}' });
+          ws.close();
+          return;
+        }
+        if (!start || start.type !== 'start' || !start.command) {
+          send({ type: 'error', code: 'BAD_START', message: 'First message must be {type:"start",command,args,env}' });
+          ws.close();
+          return;
+        }
+        const command = String(start.command);
+        const args = Array.isArray(start.args) ? start.args.map(String) : [];
+        const env = start.env && typeof start.env === 'object' ? start.env : {};
+        if (ALLOWED_COMMANDS.length && !ALLOWED_COMMANDS.includes(path.basename(command))) {
+          send({
+            type: 'error',
+            code: 'COMMAND_NOT_ALLOWED',
+            message: `Command not in ALLOWED_COMMANDS: ${command}`,
+          });
+          ws.close();
+          return;
+        }
+        try {
+          child = spawn(command, args, {
+            env: { ...process.env, ...env },
+            shell: false,
+            stdio: ['pipe', 'pipe', 'pipe'],
+          });
+        } catch (e) {
+          send({ type: 'error', code: 'SPAWN_FAILED', message: e.message });
+          ws.close();
+          return;
+        }
+        child.on('error', (e) => {
+          send({ type: 'error', code: 'SPAWN_FAILED', message: `Could not start "${command}": ${e.message}` });
+          ws.close();
+        });
+        child.on('exit', (code) => {
+          send({ type: 'exit', code });
+          ws.close();
+        });
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (chunk) => {
+          stdoutBuf += chunk;
+          let idx;
+          while ((idx = stdoutBuf.indexOf('\n')) !== -1) {
+            const line = stdoutBuf.slice(0, idx).trim();
+            stdoutBuf = stdoutBuf.slice(idx + 1);
+            if (line && ws.readyState === ws.OPEN) ws.send(line);
+          }
+        });
+        child.stderr.setEncoding('utf8');
+        child.stderr.on('data', (chunk) => send({ type: 'stderr', data: chunk }));
+        send({ type: 'started', pid: child.pid });
+        return;
+      }
+      // Subsequent messages are JSON-RPC for the child's stdin.
+      if (child.stdin.writable) child.stdin.write(text + '\n');
+    });
+
+    ws.on('close', killChild);
+    ws.on('error', killChild);
+  });
+  return wss;
+}
+
+const server = http.createServer(app);
+attachStdioBridge(server);
+server.listen(PORT, () => {
   console.log(`mcp-inspector-proxy listening on http://localhost:${PORT}`);
   console.log('Example: POST /mcp?url=https://your-mcp-server.example/mcp');
+  console.log(
+    ALLOW_STDIO
+      ? 'stdio bridge ENABLED at WS /stdio (ALLOW_STDIO=1) — only expose this proxy to people you trust with shell access.'
+      : 'stdio bridge disabled (set ALLOW_STDIO=1 when self-hosting to enable).'
+  );
 });

@@ -1,4 +1,8 @@
 node_modules/
 dist/
+dist-extension/
 screenshots/
+*.zip
+store/*.png
+extension/icons/
 *.local

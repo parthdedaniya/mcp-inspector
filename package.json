@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build && cp dist/app.html dist/index.html",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:extension": "tsc -b && vite build --config vite.extension.config.ts && node extension/zip.mjs"
   },
   "dependencies": {
     "@radix-ui/react-accordion": "^1.3.6",
@@ -35,6 +36,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
+    "@types/chrome": "^0.3.10",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",

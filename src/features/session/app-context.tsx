@@ -70,6 +70,14 @@ import {
   type SavedCall,
 } from '@/lib/storage'
 import { hostOf, toolResultSummary, type CallExportContext } from '@/lib/format'
+import {
+  WEB_APP_URL,
+  ensureHostPermission,
+  extensionRedirectUri,
+  hasHostPermission,
+  isExtension,
+  launchAuthFlow,
+} from '@/extension/runtime'
 import { useLocalStorageState } from '@/hooks/use-local-storage'
 import {
   activeSession,
@@ -192,7 +200,8 @@ const AppContext = createContext<AppContextValue | null>(null)
 
 function initialSessionsState(): SessionsState {
   const session = blankSession({
-    proxyUrl: loadStored(KEYS.proxyUrl) || DEFAULT_PROXY_URL,
+    // Extension connects directly (host permission, no CORS) — no proxy.
+    proxyUrl: isExtension ? '' : loadStored(KEYS.proxyUrl) || DEFAULT_PROXY_URL,
     token: loadStored(KEYS.accessToken),
   })
   session.log = loadPersistedLog()
@@ -259,14 +268,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const oauth = useMemo(
     () =>
-      new McpOAuth({
-        storage: localStorage,
-        sessionStorage: sessionStorage,
-        redirectUri: window.location.origin + window.location.pathname,
-        onRedirect: (url) => {
-          window.location.href = url
-        },
-      }),
+      isExtension
+        ? new McpOAuth({
+            storage: localStorage,
+            sessionStorage: sessionStorage,
+            // https://<extension-id>.chromiumapp.org/ — registered as-is
+            // via dynamic client registration.
+            redirectUri: extensionRedirectUri(),
+            launchAuthFlow,
+            ensureOriginPermission: ensureHostPermission,
+          })
+        : new McpOAuth({
+            storage: localStorage,
+            sessionStorage: sessionStorage,
+            redirectUri: window.location.origin + window.location.pathname,
+            onRedirect: (url) => {
+              window.location.href = url
+            },
+          }),
     [],
   )
 
@@ -448,12 +467,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return
         }
       }
+      if (isExtension && kind === 'stdio') {
+        patchSession(id, {
+          connectError:
+            'stdio is not available in the Chrome extension — browsers cannot spawn ' +
+            'processes. Use the web version with a self-hosted proxy for stdio servers, ' +
+            'or connect to this server over HTTP instead.',
+        })
+        return
+      }
       if (kind === 'stdio' && !form.stdioCommand.trim()) {
         toast('Enter a command to run, e.g. npx.')
         return
       }
+      if (isExtension && kind !== 'demo') {
+        // Direct connection needs host permission for this origin.
+        // Reached synchronously from the Connect click, so Chrome can
+        // show the permission prompt.
+        patchSession(id, {
+          status: 'connecting',
+          statusLabel: 'Waiting for site permission…',
+          connectError: null,
+        })
+        const granted = await ensureHostPermission(url)
+        if (!granted) {
+          patchSession(id, {
+            status: 'disconnected',
+            statusLabel: 'Disconnected',
+            connectError:
+              `Permission to connect to ${new URL(url).origin} was declined, so the ` +
+              'extension cannot reach this server. Tap Connect and choose Allow — ' +
+              'access is requested only for the server you entered.',
+          })
+          return
+        }
+      }
 
-      const proxyUrl = kind === 'demo' ? '' : form.proxyUrl.trim()
+      const proxyUrl = isExtension || kind === 'demo' ? '' : form.proxyUrl.trim()
       const manualToken = kind === 'demo' || kind === 'stdio' ? '' : form.token.trim()
       if (kind !== 'demo') {
         saveStored(KEYS.proxyUrl, proxyUrl)
@@ -478,12 +528,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return headers
       }
 
-      const startSignIn = async (): Promise<'signin' | 'fail'> => {
+      const startSignIn = async (): Promise<'retry' | 'signin' | 'fail'> => {
         toast('Signing you in via the server’s login…')
         try {
-          await oauth.startSignIn(url, proxyUrl)
-          return 'signin'
-        } catch {
+          const { completed } = await oauth.startSignIn(url, proxyUrl)
+          // Extension: sign-in finished inline, token stored — retry
+          // the request. Web: page is redirecting to the login.
+          return completed ? 'retry' : 'signin'
+        } catch (e) {
+          if (e instanceof McpError && e.code === 'AUTH_CANCELLED') {
+            toast('Sign-in cancelled')
+          } else if (e instanceof Error && e.message) {
+            toast(e.message)
+          }
           return 'fail'
         }
       }
@@ -768,7 +825,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const addSession = useCallback((form?: Partial<ConnectForm>) => {
     const session = blankSession({
-      proxyUrl: loadStored(KEYS.proxyUrl) || DEFAULT_PROXY_URL,
+      proxyUrl: isExtension ? '' : loadStored(KEYS.proxyUrl) || DEFAULT_PROXY_URL,
       token: loadStored(KEYS.accessToken),
       ...form,
     })
@@ -850,8 +907,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     (id: string) => {
       const session = sessionById(id)
       const url = session?.form.url.trim() || ''
-      const proxy = session?.form.proxyUrl.trim() || ''
-      const base = window.location.origin + window.location.pathname
+      const proxy = isExtension ? '' : session?.form.proxyUrl.trim() || ''
+      // From the extension, share links point at the web version.
+      const base = isExtension ? WEB_APP_URL : window.location.origin + window.location.pathname
       return `${base}?server=${encodeURIComponent(url)}${proxy ? `&proxy=${encodeURIComponent(proxy)}` : ''}`
     },
     [sessionById],
@@ -955,18 +1013,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const cache = loadListsCache(last.url)
       if (cache) patchSession(firstId, { cachedLists: cache, serverUrl: last.url })
       // Auto-connect ONLY with a stored, non-expired token. An OAuth
-      // redirect is never triggered on page load.
+      // redirect is never triggered on page load. In the extension,
+      // also only when host permission is already granted — never
+      // prompt for permission without a user gesture.
       const token = oauth.getStoredToken(last.url)
       if (token?.access_token && !oauth.isTokenExpired(last.url)) {
-        toast('Reconnecting to last server…')
-        void connect(firstId, {
-          url: last.url,
-          transport: (last.transport as TransportKind) || 'auto',
-          proxyUrl: last.proxy || loadStored(KEYS.proxyUrl) || DEFAULT_PROXY_URL,
-        })
+        void (async () => {
+          if (isExtension && !(await hasHostPermission(last.url))) return
+          toast('Reconnecting to last server…')
+          void connect(firstId, {
+            url: last.url,
+            transport: (last.transport as TransportKind) || 'auto',
+            proxyUrl: isExtension
+              ? ''
+              : last.proxy || loadStored(KEYS.proxyUrl) || DEFAULT_PROXY_URL,
+          })
+        })()
       }
     }
 
+    if (isExtension) {
+      // No redirect callback in the extension — OAuth completes inline
+      // via chrome.identity.launchWebAuthFlow.
+      maybeAutoReconnect()
+      return
+    }
     oauth
       .handleCallback(window.location.search)
       .then((res) => {

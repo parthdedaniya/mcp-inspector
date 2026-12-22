@@ -33,6 +33,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { useApp } from '@/features/session/app-context'
 import type { SessionState, TransportKind } from '@/features/session/session-state'
+import { isExtension } from '@/extension/runtime'
 import { copyText, hostOf } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -40,7 +41,10 @@ const TRANSPORT_OPTIONS: { value: TransportKind; label: string }[] = [
   { value: 'auto', label: 'Auto (Streamable HTTP, SSE fallback)' },
   { value: 'streamable', label: 'Streamable HTTP' },
   { value: 'sse', label: 'Legacy SSE' },
-  { value: 'stdio', label: 'stdio (local command via proxy)' },
+  {
+    value: 'stdio',
+    label: isExtension ? 'stdio (not available in extension)' : 'stdio (local command via proxy)',
+  },
 ]
 
 export function ConnectPanel({ session }: { session: SessionState }) {
@@ -69,7 +73,36 @@ export function ConnectPanel({ session }: { session: SessionState }) {
   return (
     <Card className="py-4">
       <CardContent className="space-y-3 px-4 sm:px-6">
-        {isStdio ? (
+        {isStdio && isExtension ? (
+          <div className="border-amber-signal/40 bg-amber-signal/10 space-y-2 rounded-md border px-3 py-2.5 text-sm">
+            <p className="flex items-center gap-2 font-medium">
+              <TerminalSquare className="size-4" /> stdio is not available in the extension
+            </p>
+            <p className="text-muted-foreground">
+              Browsers cannot spawn processes, so the extension cannot run a local command.
+              Use the{' '}
+              <a
+                className="underline underline-offset-4"
+                href="https://parthdedaniya.github.io/mcp-inspector/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                web version
+              </a>{' '}
+              with a self-hosted proxy for stdio servers — or expose this server over HTTP and
+              connect to it directly here, localhost included.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              className="border-signal-line bg-signal-dim text-signal hover:bg-signal-dim hover:text-signal"
+              disabled={connecting}
+              onClick={() => void app.connect(session.id, { transport: 'demo' })}
+            >
+              <Play /> Demo server
+            </Button>
+          </div>
+        ) : isStdio ? (
           <div className="flex flex-col gap-2 sm:flex-row">
             <Input
               aria-label="stdio command"
@@ -93,7 +126,11 @@ export function ConnectPanel({ session }: { session: SessionState }) {
           <div className="flex flex-col gap-2 sm:flex-row">
             <Input
               aria-label="MCP server URL"
-              placeholder="https://your-mcp-server.example.com/mcp"
+              placeholder={
+                isExtension
+                  ? 'http://localhost:3000/mcp or https://your-server.example.com/mcp'
+                  : 'https://your-mcp-server.example.com/mcp'
+              }
               className="flex-1 font-mono text-[13px]"
               value={form.url}
               onChange={(e) => app.patchForm(session.id, { url: e.target.value })}
@@ -156,6 +193,13 @@ export function ConnectPanel({ session }: { session: SessionState }) {
               </Button>
             ))}
           </div>
+        )}
+
+        {isExtension && !isStdio && (
+          <p className="text-muted-foreground text-xs">
+            Direct connection — no proxy, no CORS, localhost works. Chrome will ask permission
+            for the server origin you enter.
+          </p>
         )}
 
         <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
@@ -221,21 +265,23 @@ export function ConnectPanel({ session }: { session: SessionState }) {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor={`proxy-${session.id}`}>
-                  Proxy URL{' '}
-                  <span className="text-muted-foreground font-normal">
-                    (routes requests past CORS)
-                  </span>
-                </Label>
-                <Input
-                  id={`proxy-${session.id}`}
-                  placeholder="https://mcp-inspector-proxy.onrender.com"
-                  className="font-mono text-[13px]"
-                  value={form.proxyUrl}
-                  onChange={(e) => app.patchForm(session.id, { proxyUrl: e.target.value })}
-                />
-              </div>
+              {!isExtension && (
+                <div className="space-y-1.5">
+                  <Label htmlFor={`proxy-${session.id}`}>
+                    Proxy URL{' '}
+                    <span className="text-muted-foreground font-normal">
+                      (routes requests past CORS)
+                    </span>
+                  </Label>
+                  <Input
+                    id={`proxy-${session.id}`}
+                    placeholder="https://mcp-inspector-proxy.onrender.com"
+                    className="font-mono text-[13px]"
+                    value={form.proxyUrl}
+                    onChange={(e) => app.patchForm(session.id, { proxyUrl: e.target.value })}
+                  />
+                </div>
+              )}
               {!isStdio && (
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label htmlFor={`token-${session.id}`}>
@@ -255,7 +301,7 @@ export function ConnectPanel({ session }: { session: SessionState }) {
                   />
                 </div>
               )}
-              {isStdio && (
+              {isStdio && !isExtension && (
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label htmlFor={`stdio-env-${session.id}`}>
                     Environment variables{' '}
@@ -273,7 +319,7 @@ export function ConnectPanel({ session }: { session: SessionState }) {
               )}
             </div>
 
-            {isStdio && (
+            {isStdio && !isExtension && (
               <div className="border-amber-signal/40 bg-amber-signal/10 space-y-2 rounded-md border px-3 py-2.5 text-sm">
                 <p className="flex items-center gap-2 font-medium">
                   <TerminalSquare className="size-4" /> stdio needs a self-hosted proxy

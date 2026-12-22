@@ -6,6 +6,8 @@ tools, resources and prompts, call tools from a form generated from their JSON
 Schema, and inspect every JSON-RPC message on the wire.
 
 Live: https://parthdedaniya.github.io/mcp-inspector/
+Chrome extension: <!-- store link placeholder --> coming to the Chrome Web Store
+(same codebase, second build target — see [Chrome extension](#chrome-extension)).
 
 ![MCP Inspector connected to the demo server](screenshots/desktop-connected.png)
 
@@ -117,6 +119,19 @@ src/
     signal.tsx        Heartbeat line, status lamp, annotation badges.
 server/
   proxy.js            Express CORS + OAuth proxy; opt-in /stdio WebSocket bridge.
+src/extension/
+  runtime.ts          Extension detection, per-origin host permission,
+                      chrome.identity OAuth, open-full-page. The only
+                      place chrome.* APIs are touched.
+extension/
+  service-worker.js   MV3 worker: toolbar click opens the side panel.
+  theme-init.js       Pre-paint theme (external — MV3 CSP, no inline JS).
+  icons/              Generated from the Signal mark (generate-icons.py).
+  zip.mjs             Packages dist-extension/ for the Web Store.
+sidepanel.html        Extension side-panel entry (same React app).
+fullpage.html         Extension full-page entry (same React app).
+vite.extension.config.ts  Extension build; manifest version from package.json.
+store/                Web Store listing copy, screenshots, privacy policy.
 ```
 
 ### Hooks used, and why
@@ -142,6 +157,7 @@ npm install
 npm run dev        # http://localhost:5173/mcp-inspector/app.html
 npm run build      # type-check + production build into dist/
 npm run preview    # serve the production build
+npm run build:extension  # dist-extension/ + mcp-inspector-extension-v<version>.zip
 ```
 
 The Vite `base` is `/mcp-inspector/` for the GitHub Pages project site.
@@ -175,6 +191,47 @@ Then set the app's Proxy URL to `http://localhost:3000`, pick the stdio
 transport, and enter e.g. command `npx`, args
 `-y @modelcontextprotocol/server-filesystem /tmp`. Optionally restrict
 spawnable commands with `ALLOWED_COMMANDS=npx,uvx,node`.
+
+## Chrome extension
+
+The same React app ships as a Manifest V3 extension — side panel plus a
+full-page view — built from this codebase with a second Vite target
+(`vite.extension.config.ts`). No UI code is forked; extension behaviour
+is isolated in `src/extension/runtime.ts` and detected at runtime.
+
+Why: the extension connects **directly** to MCP servers. Host permission
+replaces CORS, so there is no proxy, and `http://localhost:…` development
+servers just work — the two things the web version cannot do. OAuth runs
+through `chrome.identity.launchWebAuthFlow` (redirect URI
+`https://<extension-id>.chromiumapp.org/`, registered via dynamic client
+registration). stdio stays web-only: browsers cannot spawn processes.
+
+**Install:** <!-- store link placeholder --> Chrome Web Store link coming.
+Until then, load it unpacked:
+
+```bash
+npm install
+npm run build:extension
+```
+
+Then open `chrome://extensions`, enable **Developer mode**, click
+**Load unpacked**, and select the `dist-extension/` folder. Click the
+toolbar icon to open the side panel; the expand button opens the
+full-page view.
+
+**Permissions rationale** (also in `store/listing.md`):
+
+- `optional_host_permissions` (`http://*/*`, `https://*/*`) — server
+  origins are user-entered and unknowable in advance, so access is
+  requested at runtime for the specific origin, only on Connect. No
+  blanket host permission at install; no page content is read.
+- `sidePanel` — the main UI.
+- `identity` — OAuth sign-in window. No Google account data accessed.
+- `storage` — local persistence of bookmarks, history, settings, tokens.
+
+Data stays in the browser (`localStorage`, same `mcp-inspector-*` keys);
+the extension talks only to servers you enter. Privacy policy:
+`store/privacy-policy.md` (hosted copy: `store/privacy.html`).
 
 ## Security & privacy
 

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0a0d0a" />
+    <title>MCP Inspector — Privacy Policy</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a0d0a'/%3E%3Cpath d='M3 16h6l3-8 4 16 3-8h10' fill='none' stroke='%233dffa0' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0a0d0a;
+        --fg: #e8f5ee;
+        --muted: #96aa9e;
+        --signal: #3dffa0;
+        --border: #26362c;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font: 16px/1.65 system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      main { max-width: 720px; margin: 0 auto; padding: 48px 24px 72px; }
+      .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+      .brand svg { width: 36px; height: 36px; }
+      h1 { font-size: 28px; margin: 0; letter-spacing: -0.02em; }
+      h2 { font-size: 19px; margin: 36px 0 8px; }
+      p, li { color: var(--fg); }
+      .muted { color: var(--muted); }
+      a { color: var(--signal); text-underline-offset: 3px; }
+      code {
+        font-family: ui-monospace, "SF Mono", Consolas, monospace;
+        font-size: 0.92em;
+        background: #121a14;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 1px 5px;
+      }
+      hr { border: none; border-top: 1px solid var(--border); margin: 36px 0; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="brand">
+        <svg viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="7" fill="#0a0d0a" />
+          <path
+            d="M3 16h6l3-8 4 16 3-8h10"
+            fill="none"
+            stroke="#3dffa0"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <h1>MCP Inspector — Privacy Policy</h1>
+      </div>
+      <p class="muted">Last updated: 22 December 2026</p>
+
+      <p>
+        MCP Inspector (the Chrome extension and the web app at
+        <a href="https://parthdedaniya.github.io/mcp-inspector/"
+          >parthdedaniya.github.io/mcp-inspector</a
+        >) is a developer tool for inspecting Model Context Protocol (MCP) servers. It is open
+        source under the MIT license:
+        <a href="https://github.com/parthdedaniya/mcp-inspector"
+          >github.com/parthdedaniya/mcp-inspector</a
+        >.
+      </p>
+
+      <h2>What we collect</h2>
+      <p>
+        Nothing. There are no accounts, no analytics, no tracking, no advertising, and no server
+        operated by us that receives your data.
+      </p>
+
+      <h2>What is stored, and where</h2>
+      <p>
+        Everything the app remembers is stored locally in your browser (<code>localStorage</code>,
+        keys prefixed <code>mcp-inspector-</code>):
+      </p>
+      <ul>
+        <li>server bookmarks and recent server URLs</li>
+        <li>call history and saved calls/collections</li>
+        <li>environments, custom header values, and roots you configure</li>
+        <li>OAuth access/refresh tokens for MCP servers you sign in to</li>
+        <li>theme preference and cached tool/resource/prompt lists</li>
+      </ul>
+      <p>
+        This data never leaves your browser except as described below. Clearing the extension's
+        site data (or uninstalling it) deletes it.
+      </p>
+
+      <h2>Network requests</h2>
+      <p>The extension makes network requests only to:</p>
+      <ol>
+        <li>
+          <strong>MCP servers you enter</strong> — to connect, list tools/resources/prompts, and
+          make the calls you initiate. Chrome asks your permission for each server origin before
+          the first connection; access is requested only for that specific origin.
+        </li>
+        <li>
+          <strong>Those servers' authorization servers</strong> — only if a server requires OAuth
+          sign-in, for discovery, client registration, and token exchange.
+        </li>
+      </ol>
+      <p>No other hosts are contacted. There is no telemetry endpoint.</p>
+
+      <h2>Permissions</h2>
+      <ul>
+        <li>
+          <strong>Optional host permissions</strong> — requested at runtime for the specific MCP
+          server origin you connect to (including <code>localhost</code> development servers). No
+          blanket access at install; no web page content is read.
+        </li>
+        <li><strong>Side panel</strong> — shows the inspector UI next to your current tab.</li>
+        <li>
+          <strong>Identity</strong> — runs OAuth sign-in via
+          <code>chrome.identity.launchWebAuthFlow</code>. No Google account data is accessed.
+        </li>
+        <li><strong>Storage</strong> — persists the local data listed above.</li>
+      </ul>
+
+      <h2>Sharing</h2>
+      <p>We do not sell, share, or transfer any data, because we never receive any.</p>
+
+      <hr />
+      <p class="muted">
+        Questions: open an issue at
+        <a href="https://github.com/parthdedaniya/mcp-inspector/issues"
+          >github.com/parthdedaniya/mcp-inspector/issues</a
+        >.
+      </p>
+    </main>
+  </body>
+</html>

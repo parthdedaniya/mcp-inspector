@@ -162,6 +162,7 @@ export type McpErrorCode =
   | 'TIMEOUT'
   | 'PROTOCOL'
   | 'AUTH_REDIRECT' // an OAuth sign-in redirect is starting
+  | 'AUTH_CANCELLED' // user closed the OAuth sign-in window (extension)
   | 'STDIO_DISABLED' // proxy has ALLOW_STDIO off
   | 'STDIO_SPAWN' // proxy could not spawn the command
 
@@ -1466,6 +1467,21 @@ export interface McpOAuthOptions {
   sessionStorage?: StorageLike
   redirectUri?: string
   onRedirect?: (url: string) => void
+  /**
+   * Extension only: run the authorize page in Chrome's auth window
+   * (chrome.identity.launchWebAuthFlow) and resolve with the final
+   * redirect URL. When set, sign-in completes inline — no page
+   * redirect — and startSignIn resolves with completed: true.
+   * Rejecting means the user cancelled.
+   */
+  launchAuthFlow?: (authorizeUrl: string) => Promise<string>
+  /**
+   * Extension only: ensure host permission for a URL's origin before
+   * fetching it directly (discovery / registration / token endpoints
+   * may live on a different origin than the MCP server). Resolving
+   * false aborts the fetch with a clear error.
+   */
+  ensureOriginPermission?: (url: string) => Promise<boolean>
 }
 
 /**
@@ -1482,6 +1498,8 @@ export class McpOAuth {
   private readonly sessionStore: StorageLike
   private readonly redirectUri: string
   private readonly onRedirect: ((url: string) => void) | null
+  private readonly launchAuthFlow: ((authorizeUrl: string) => Promise<string>) | null
+  private readonly ensureOriginPermission: ((url: string) => Promise<boolean>) | null
   private readonly fetchFn: typeof fetch | null
 
   constructor(opts: McpOAuthOptions = {}) {
@@ -1491,13 +1509,31 @@ export class McpOAuth {
     this.sessionStore = opts.sessionStorage || memStore()
     this.redirectUri = opts.redirectUri || ''
     this.onRedirect = opts.onRedirect || null
+    this.launchAuthFlow = opts.launchAuthFlow || null
+    this.ensureOriginPermission = opts.ensureOriginPermission || null
   }
 
   private getFetch(): typeof fetch {
     return this.fetchFn || defaultFetch()
   }
 
-  private fetchUrl(url: string, proxyUrl: string, init?: RequestInit): Promise<Response> {
+  private async fetchUrl(url: string, proxyUrl: string, init?: RequestInit): Promise<Response> {
+    if (!proxyUrl && this.ensureOriginPermission) {
+      const granted = await this.ensureOriginPermission(url)
+      if (!granted) {
+        let origin = url
+        try {
+          origin = new URL(url).origin
+        } catch {
+          /* keep raw url */
+        }
+        throw new McpError(
+          `Permission to connect to ${origin} was declined, so sign-in cannot continue. ` +
+            'Tap Connect and allow access to that site, or paste an access token instead.',
+          'PROTOCOL',
+        )
+      }
+    }
     return this.getFetch()(proxyUrl ? buildProxyUrl(proxyUrl, url) : url, init)
   }
 
@@ -1542,11 +1578,18 @@ export class McpOAuth {
     return this.fetchJson(authServerMetadataUrl(issuerUrl), proxyUrl)
   }
 
-  /** Dynamic client registration (RFC 7591, public client). Cached per issuer. */
+  /** Dynamic client registration (RFC 7591, public client). Cached per
+   *  issuer + redirect URI (web and extension register separately). */
   async registerClient(asMeta: AuthServerMetadata, proxyUrl: string): Promise<string> {
     const issuer = asMeta.issuer || asMeta.authorization_endpoint
-    const clients = storeJson<Record<string, { client_id: string }>>(this.storage, this.clientsKey, {})
-    if (clients[issuer]?.client_id) return clients[issuer].client_id
+    const clients = storeJson<Record<string, { client_id: string; redirect_uri?: string }>>(
+      this.storage,
+      this.clientsKey,
+      {},
+    )
+    if (clients[issuer]?.client_id && clients[issuer].redirect_uri === this.redirectUri) {
+      return clients[issuer].client_id
+    }
     const res = await this.fetchUrl(asMeta.registration_endpoint!, proxyUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -1565,13 +1608,22 @@ export class McpOAuth {
     }
     const data = (await res.json()) as { client_id?: string }
     if (!data.client_id) throw new McpError('Registration gave no client_id', 'PROTOCOL')
-    clients[issuer] = { client_id: data.client_id }
+    clients[issuer] = { client_id: data.client_id, redirect_uri: this.redirectUri }
     storeSet(this.storage, this.clientsKey, JSON.stringify(clients))
     return data.client_id
   }
 
-  /** discover → metadata → register → PKCE → redirect to the login page. */
-  async startSignIn(serverUrl: string, proxyUrl: string): Promise<string> {
+  /**
+   * discover → metadata → register → PKCE → login page.
+   * Web: redirects the page (completed: false; handleCallback finishes
+   * the flow after the authorization server redirects back).
+   * Extension: launchAuthFlow runs the login in Chrome's auth window
+   * and the code is exchanged inline (completed: true, token stored).
+   */
+  async startSignIn(
+    serverUrl: string,
+    proxyUrl: string,
+  ): Promise<{ authorizeUrl: string; completed: boolean }> {
     const prm = await this.discover(serverUrl, proxyUrl)
     const asUrl = prm?.authorization_servers?.[0]
     if (!asUrl) throw new McpError('Server needs sign-in but named no authorization server', 'PROTOCOL')
@@ -1599,8 +1651,47 @@ export class McpOAuth {
       redirectUri: this.redirectUri,
     }
     storeSet(this.sessionStore, this.pendingKey, JSON.stringify(pending))
+    if (this.launchAuthFlow) {
+      let responseUrl: string
+      try {
+        responseUrl = await this.launchAuthFlow(authorizeUrl)
+      } catch {
+        storeRemove(this.sessionStore, this.pendingKey)
+        throw new McpError('Sign-in was cancelled.', 'AUTH_CANCELLED')
+      }
+      const params = new URL(responseUrl).searchParams
+      const code = params.get('code')
+      if (!code || params.get('state') !== state) {
+        storeRemove(this.sessionStore, this.pendingKey)
+        const oauthError = params.get('error_description') || params.get('error')
+        throw new McpError(
+          oauthError ? `Sign-in failed: ${oauthError}` : 'Sign-in returned no authorization code.',
+          'PROTOCOL',
+        )
+      }
+      await this.exchangeCode(pending, code)
+      storeRemove(this.sessionStore, this.pendingKey)
+      return { authorizeUrl, completed: true }
+    }
     this.onRedirect?.(authorizeUrl)
-    return authorizeUrl
+    return { authorizeUrl, completed: false }
+  }
+
+  /** Exchange an authorization code for tokens and store them. */
+  private async exchangeCode(pending: PendingFlow, code: string): Promise<string> {
+    const tok = await this.postForm(pending.tokenEndpoint, pending.proxyUrl, {
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: pending.redirectUri,
+      code_verifier: pending.verifier,
+      client_id: pending.clientId,
+    })
+    if (!tok.access_token) throw new McpError('Token exchange gave no access_token', 'PROTOCOL')
+    this.saveToken(pending.serverUrl, tok, {
+      clientId: pending.clientId,
+      tokenEndpoint: pending.tokenEndpoint,
+    })
+    return tok.access_token as string
   }
 
   /**
@@ -1622,18 +1713,7 @@ export class McpOAuth {
     if (!code || !state) return null
     const pending = storeJson<PendingFlow | null>(this.sessionStore, this.pendingKey, null)
     if (!pending || pending.state !== state) return null
-    const tok = await this.postForm(pending.tokenEndpoint, pending.proxyUrl, {
-      grant_type: 'authorization_code',
-      code,
-      redirect_uri: pending.redirectUri,
-      code_verifier: pending.verifier,
-      client_id: pending.clientId,
-    })
-    if (!tok.access_token) throw new McpError('Token exchange gave no access_token', 'PROTOCOL')
-    this.saveToken(pending.serverUrl, tok, {
-      clientId: pending.clientId,
-      tokenEndpoint: pending.tokenEndpoint,
-    })
+    const accessToken = await this.exchangeCode(pending, code)
     storeRemove(this.sessionStore, this.pendingKey)
     if (typeof history !== 'undefined' && history.replaceState) {
       try {
@@ -1642,7 +1722,7 @@ export class McpOAuth {
         /* ignore */
       }
     }
-    return { serverUrl: pending.serverUrl, proxyUrl: pending.proxyUrl, accessToken: tok.access_token }
+    return { serverUrl: pending.serverUrl, proxyUrl: pending.proxyUrl, accessToken }
   }
 
   async refreshAccessToken(serverUrl: string, proxyUrl: string): Promise<string> {

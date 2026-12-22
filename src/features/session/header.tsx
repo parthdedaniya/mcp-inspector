@@ -1,6 +1,6 @@
 /* Masthead + multi-server session tab bar. */
 
-import { Command, Moon, Plus, Settings2, Sun, X } from 'lucide-react'
+import { Command, Maximize2, Moon, Plus, Settings2, Sun, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,6 +13,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Heartbeat, StatusLamp } from '@/components/signal'
 import { useApp } from '@/features/session/app-context'
+import { isSidePanel, openFullPage } from '@/extension/runtime'
 import { useTheme } from '@/hooks/use-theme'
 import { APP_VERSION } from '@/lib/mcp-client'
 import { cn } from '@/lib/utils'
@@ -82,6 +83,22 @@ export function Header() {
                   ))}
                 </SelectContent>
               </Select>
+            )}
+            {isSidePanel && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Open full page"
+                    onClick={openFullPage}
+                  >
+                    <Maximize2 />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Open full page</TooltipContent>
+              </Tooltip>
             )}
             <Tooltip>
               <TooltipTrigger asChild>
